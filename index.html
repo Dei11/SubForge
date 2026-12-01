@@ -4626,6 +4626,7 @@
         });
         dom.timelineRuler.addEventListener("pointerdown", onTimelineScrubDown);
         dom.timelineTrack.addEventListener("pointerdown", onTimelineScrubDown);
+        dom.goBtn.addEventListener("click", createAll);
         dom.readBtn.addEventListener("click", readCaptions);
         dom.copyPromptBtn.addEventListener("click", copyCorrectionPrompt);
         dom.stopBtn.addEventListener("click", () => {
