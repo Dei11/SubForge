@@ -2450,8 +2450,8 @@
           "avc1.42E01E",
         ];
         const passes = [
-          { hardwareAcceleration: "prefer-software", latencyMode: "quality" },
           { hardwareAcceleration: "prefer-hardware", latencyMode: "quality" },
+          { hardwareAcceleration: "prefer-software", latencyMode: "quality" },
           { hardwareAcceleration: "prefer-hardware", latencyMode: "realtime" },
         ];
         for (let i = 0; i < codecs.length; i++) {
@@ -2609,30 +2609,38 @@
 
       function addVideoChunks(muxer, chunks, meta, endUs) {
         const FRAME = 33333;
-        let lastDts = -1;
+        const pts = chunks.map((chunk) =>
+          Math.max(0, Math.round(chunk.timestamp)),
+        );
+        const dtsList = pts.slice().sort((a, b) => a - b);
+        for (let i = 1; i < dtsList.length; i++) {
+          if (dtsList[i] <= dtsList[i - 1]) dtsList[i] = dtsList[i - 1] + 1;
+        }
+        let minOffset = 0;
+        for (let i = 0; i < pts.length; i++)
+          minOffset = Math.min(minOffset, pts[i] - dtsList[i]);
+        const shift = -minOffset;
         for (let i = 0; i < chunks.length; i++) {
           const chunk = chunks[i];
-          const pts = Math.max(0, Math.round(chunk.timestamp));
-          let dts = pts;
-          if (lastDts >= 0 && pts <= lastDts) dts = lastDts + FRAME;
-          const next =
-            i + 1 < chunks.length ? Math.round(chunks[i + 1].timestamp) : null;
-          let duration = FRAME;
-          if (pts > lastDts && next !== null && next > pts)
-            duration = next - pts;
-          else if (next === null)
-            duration = Math.max(FRAME, Math.max(endUs, dts + FRAME) - dts);
+          const presentation = pts[i] + shift;
+          const offset = presentation - dtsList[i];
+          const duration =
+            i + 1 < dtsList.length
+              ? Math.max(1, dtsList[i + 1] - dtsList[i])
+              : Math.max(
+                  FRAME,
+                  Math.max(endUs + shift, dtsList[i] + FRAME) - dtsList[i],
+                );
           const data = new Uint8Array(chunk.byteLength);
           chunk.copyTo(data);
           muxer.addVideoChunkRaw(
             data,
             chunk.type === "key" ? "key" : "delta",
-            pts,
+            presentation,
             Math.round(duration),
             i === 0 ? meta : undefined,
-            pts - dts,
+            offset,
           );
-          lastDts = dts;
         }
       }
 
@@ -2722,6 +2730,7 @@
         let audioSession = null;
         let held = null;
         let watch = 0;
+        let waitingForEncoder = false;
         video.pause();
         video.loop = false;
         video.playbackRate = captureAudio
@@ -2864,9 +2873,11 @@
                 return succeed();
               if (encoder.encodeQueueSize > 12) {
                 video.pause();
+                waitingForEncoder = true;
                 const wait = () => {
                   if (stopped) return;
                   if (encoder.encodeQueueSize <= 4 || state.cancel) {
+                    waitingForEncoder = false;
                     if (state.cancel) return fail(new Error("cancelled"));
                     video
                       .play()
@@ -2886,6 +2897,10 @@
             };
             watch = setInterval(() => {
               if (stopped) return;
+              if (waitingForEncoder || encoder.encodeQueueSize > 0) {
+                lastMove = performance.now();
+                return;
+              }
               if (performance.now() - lastMove > 8000)
                 fail(
                   new Error(
@@ -2970,8 +2985,10 @@
           let lastMove = performance.now();
 
           let stream;
+          let canvasTrack = null;
           try {
             stream = dom.canvas.captureStream(30);
+            canvasTrack = stream.getVideoTracks()[0] || null;
           } catch (err) {
             reject(
               new Error(
@@ -3120,10 +3137,19 @@
             finishBackup = setTimeout(() => finish(null), 2500);
           }
 
+          function paintFrame(time) {
+            renderFrame(time, preset, flipped);
+            try {
+              if (canvasTrack && canvasTrack.requestFrame) canvasTrack.requestFrame();
+            } catch (err) {
+              /* the stream still receives later frames */
+            }
+          }
+
           function draw() {
             if (settled || stopping) return;
             const t = video.currentTime || 0;
-            renderFrame(t, preset, flipped);
+            paintFrame(t);
             if (onProgress) onProgress(t);
             if (state.cancel) {
               requestStop();
@@ -3148,7 +3174,7 @@
               performance.now() - recordStartedAt >
                 Math.min(400, state.duration * 400);
             if (warmedUp && (video.ended || t >= state.duration - 0.05)) {
-              renderFrame(Math.max(0, state.duration - 0.001), preset, flipped);
+              paintFrame(Math.max(0, state.duration - 0.001));
               requestStop();
               return;
             }
@@ -3162,7 +3188,7 @@
           video.onended = () => {
             if (settled || stopping || !recordStartedAt) return;
             if (performance.now() - recordStartedAt < 200) return;
-            renderFrame(Math.max(0, state.duration - 0.001), preset, flipped);
+            paintFrame(Math.max(0, state.duration - 0.001));
             requestStop();
           };
 
