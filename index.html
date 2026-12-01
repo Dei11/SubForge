@@ -341,6 +341,15 @@
         font-size: 13.5px;
         line-height: 1.4;
       }
+      #readBtn,
+      #copyPromptBtn {
+        width: 100%;
+        height: 48px;
+        margin: 0 0 8px;
+      }
+      #copyPromptBtn {
+        margin-top: 8px;
+      }
       .y-control {
         margin-top: 12px;
       }
@@ -418,6 +427,7 @@
         background: var(--card);
         font-size: 16px;
         line-height: 1.45;
+        font-variant-numeric: tabular-nums;
       }
       textarea:focus {
         outline: 2px solid var(--text);
@@ -729,16 +739,22 @@
         <div class="field">
           <label for="captions">Captions</label>
           <p class="hint">
-            One line at a time. Lines are spaced evenly across the video.
+            Each line has a start and end time. Change the times to move a caption.
           </p>
+          <button type="button" id="readBtn" class="secondary" disabled>
+            Read Romanian speech
+          </button>
           <textarea
             id="captions"
             rows="5"
-            placeholder="Stop scrolling&#10;Watch this part&#10;Then the ending"
+            placeholder="0:00-0:01 Stop scrolling&#10;0:01-0:03 Watch this part&#10;0:03-0:04 Then the ending"
             autocomplete="off"
             autocapitalize="sentences"
             spellcheck="true"
           ></textarea>
+          <button type="button" id="copyPromptBtn" class="secondary" disabled>
+            Copy correction prompt
+          </button>
           <p id="cueCount" class="hint"></p>
         </div>
 
@@ -750,13 +766,11 @@
             role="group"
             aria-labelledby="stylesLabel"
           ></div>
-          <p id="styleHint" class="hint"></p>
         </div>
 
         <button type="button" id="goBtn" class="primary">
           Create 20 videos
         </button>
-        <p id="estimate" class="hint"></p>
         <p id="status" class="status" role="status"></p>
       </section>
 
@@ -790,6 +804,7 @@
     </div>
 
     <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/mp4-muxer@5.2.2/build/mp4-muxer.js"></script>
     <script>
       const PRESETS = [
         {
@@ -967,14 +982,14 @@
         progressLabel: document.getElementById("progressLabel"),
         stopBtn: document.getElementById("stopBtn"),
         captions: document.getElementById("captions"),
+        readBtn: document.getElementById("readBtn"),
+        copyPromptBtn: document.getElementById("copyPromptBtn"),
         cueCount: document.getElementById("cueCount"),
         textY: document.getElementById("textY"),
         textYValue: document.getElementById("textYValue"),
         ySlider: document.getElementById("ySlider"),
         styles: document.getElementById("styles"),
-        styleHint: document.getElementById("styleHint"),
         goBtn: document.getElementById("goBtn"),
-        estimate: document.getElementById("estimate"),
         status: document.getElementById("status"),
         results: document.getElementById("results"),
         zipBtn: document.getElementById("zipBtn"),
@@ -993,13 +1008,19 @@
       };
 
       const ctx = dom.canvas.getContext("2d", { alpha: false });
+      let captionCache = null;
 
       const state = {
         styleId: 1,
         textY: 0.78,
         ready: false,
         rendering: false,
+        reading: false,
         cancel: false,
+        cancelRead: false,
+        speechWorker: null,
+        rejectRead: null,
+        copyTimer: 0,
         silent: false,
         scrubbing: false,
         makingSample: false,
@@ -1010,6 +1031,7 @@
         cues: [],
         outputs: [],
         videoUrl: "",
+        sourceName: "video",
         zipBlob: null,
         viewerItem: null,
         previewRaf: 0,
@@ -1022,12 +1044,17 @@
         if (typeof MediaRecorder === "undefined") return "";
         const list = hasAudio
           ? [
-              "video/mp4;codecs=avc1.42E01E,mp4a.40.2",
+              "video/mp4;codecs=avc1.640032,mp4a.40.2",
+              "video/mp4;codecs=avc1.640028,mp4a.40.2",
               "video/mp4;codecs=avc1.4D401E,mp4a.40.2",
+              "video/mp4;codecs=avc1.42E01E,mp4a.40.2",
               "video/mp4;codecs=avc1,mp4a.40.2",
               "video/mp4",
             ]
           : [
+              "video/mp4;codecs=avc1.640032",
+              "video/mp4;codecs=avc1.640028",
+              "video/mp4;codecs=avc1.4D401E",
               "video/mp4;codecs=avc1.42E01E",
               "video/mp4;codecs=avc1",
               "video/mp4",
@@ -1086,13 +1113,14 @@
         );
       }
 
-      function slug(name) {
-        return (
-          String(name)
-            .toLowerCase()
-            .replace(/[^a-z0-9]+/g, "-")
-            .replace(/^-|-$/g, "") || "style"
-        );
+      function fileStem(name) {
+        const stem = String(name || "")
+          .replace(/\.[^.]+$/, "")
+          .replace(/[\\/:*?"<>|]+/g, " ")
+          .replace(/\s+/g, " ")
+          .trim()
+          .replace(/[. ]+$/g, "");
+        return stem || "video";
       }
 
       function formatTime(sec, round) {
@@ -1103,12 +1131,23 @@
         return m + ":" + String(s).padStart(2, "0");
       }
 
+      function canFastEncode() {
+        return (
+          typeof VideoEncoder === "function" &&
+          typeof VideoFrame === "function" &&
+          typeof Mp4Muxer !== "undefined" &&
+          !!Mp4Muxer.Muxer &&
+          !!Mp4Muxer.ArrayBufferTarget
+        );
+      }
+
       function evenSize(vw, vh) {
+        const lowMemory = navigator.deviceMemory && navigator.deviceMemory <= 2;
         const phone =
           window.matchMedia("(pointer: coarse)").matches ||
-          window.matchMedia("(max-width: 820px)").matches ||
-          (navigator.deviceMemory && navigator.deviceMemory <= 4);
-        const maxEdge = phone ? 1280 : 1920;
+          window.matchMedia("(max-width: 820px)").matches;
+        const maxEdge =
+          lowMemory || (phone && !canFastEncode()) ? 1280 : 1920;
         let w = vw;
         let h = vh;
         const edge = Math.max(w, h);
@@ -1121,6 +1160,11 @@
           w: Math.max(2, Math.round(w / 2) * 2),
           h: Math.max(2, Math.round(h / 2) * 2),
         };
+      }
+
+      function chooseBitrate(w, h) {
+        const estimate = w * h * 30 * 0.18;
+        return Math.round(Math.min(12000000, Math.max(6000000, estimate)));
       }
 
       function selectedPreset() {
@@ -1147,6 +1191,8 @@
         return Number.parseFloat(clean) || 0;
       }
 
+      const CAPTION_TIME = "(?:\\d{1,2}:)?\\d{1,3}:\\d{1,2}(?:[.,]\\d{1,3})?";
+
       function parseSrt(raw) {
         const cues = [];
         for (const block of raw.split(/\n\s*\n/)) {
@@ -1169,6 +1215,96 @@
         return cues;
       }
 
+      function parseCaptionLine(line) {
+        const trimmed = String(line || "").trim();
+        if (!trimmed) return null;
+        const timeOnly = new RegExp(
+          "^" + CAPTION_TIME + "(?:\\s*[-–—]\\s*" + CAPTION_TIME + ")?$",
+        );
+        if (timeOnly.test(trimmed)) return null;
+        const match = trimmed.match(
+          new RegExp(
+            "^(" +
+              CAPTION_TIME +
+              ")(?:\\s*[-–—]\\s*(" +
+              CAPTION_TIME +
+              "))?\\s+(.+)$",
+          ),
+        );
+        if (!match) return { start: null, end: null, text: trimmed };
+        return {
+          start: srtTime(match[1]),
+          end: match[2] ? srtTime(match[2]) : null,
+          text: match[3].trim(),
+        };
+      }
+
+      function captionEntries(raw) {
+        return String(raw || "")
+          .replace(/\r/g, "")
+          .split("\n")
+          .map(parseCaptionLine)
+          .filter(Boolean);
+      }
+
+      function formatStamp(sec) {
+        const tenths = Math.max(0, Math.round((Number(sec) || 0) * 10));
+        const minutes = Math.floor(tenths / 600);
+        const seconds = Math.floor((tenths % 600) / 10);
+        const fraction = tenths % 10;
+        const text = minutes + ":" + String(seconds).padStart(2, "0");
+        return fraction ? text + "." + fraction : text;
+      }
+
+      function formatCueLine(cue) {
+        return formatStamp(cue.start) + "-" + formatStamp(cue.end) + " " + cue.text;
+      }
+
+      function fillCaptionTimes(entries, duration) {
+        const dur = Math.max(duration || 0.5, 0.5);
+        const items = entries.map((entry) => ({
+          start: entry.start,
+          end: entry.end,
+          text: entry.text,
+        }));
+        let index = 0;
+        while (index < items.length) {
+          if (items[index].start != null && !Number.isNaN(items[index].start)) {
+            index += 1;
+            continue;
+          }
+          let endIndex = index;
+          while (
+            endIndex < items.length &&
+            (items[endIndex].start == null || Number.isNaN(items[endIndex].start))
+          ) {
+            endIndex += 1;
+          }
+          const count = endIndex - index;
+          const next = endIndex < items.length ? items[endIndex].start : dur;
+          const prev = index > 0 ? items[index - 1].start : 0;
+          if (index === 0) {
+            const step = Math.max(0, next) / count;
+            for (let k = 0; k < count; k++) items[index + k].start = k * step;
+          } else {
+            const step = (next - prev) / (count + 1);
+            for (let k = 0; k < count; k++) items[index + k].start = prev + (k + 1) * step;
+          }
+          index = endIndex;
+        }
+        const ordered = items.slice().sort((a, b) => a.start - b.start);
+        for (let n = 0; n < ordered.length; n++) {
+          ordered[n].start = Math.max(0, ordered[n].start || 0);
+          if (ordered[n].end == null || Number.isNaN(ordered[n].end)) {
+            ordered[n].end = n < ordered.length - 1 ? ordered[n + 1].start : dur;
+          }
+          if (ordered[n].end < ordered[n].start + 0.2) {
+            ordered[n].end = ordered[n].start + 0.2;
+          }
+        }
+        return items;
+      }
+
       function buildCues() {
         const raw = dom.captions.value.replace(/\r/g, "").trim();
         if (!raw) return [];
@@ -1176,20 +1312,27 @@
           const parsed = parseSrt(raw);
           if (parsed.length) return parsed;
         }
-        const lines = raw
-          .split("\n")
-          .map((line) => line.trim())
-          .filter(
-            (line) => line && !line.includes("-->") && !/^\d+$/.test(line),
-          );
-        if (!lines.length) return [];
+        const entries = captionEntries(raw);
+        if (!entries.length) return [];
         const dur = Math.max(state.duration || 1, 0.5);
-        const slice = dur / lines.length;
-        return lines.map((text, i) => ({
-          start: i * slice,
-          end: i === lines.length - 1 ? dur + 0.08 : (i + 1) * slice,
-          text,
-        }));
+        return fillCaptionTimes(entries, dur)
+          .map((item) => ({ start: item.start, end: item.end, text: item.text }))
+          .sort((a, b) => a.start - b.start);
+      }
+
+      function stampCaptions() {
+        if (state.rendering) return;
+        const raw = dom.captions.value.replace(/\r/g, "").trim();
+        if (!raw) return;
+        let cues = [];
+        if (raw.includes("-->")) cues = parseSrt(raw);
+        else if (state.duration) cues = fillCaptionTimes(captionEntries(raw), state.duration);
+        if (!cues.length) return;
+        const next = cues.map(formatCueLine).join("\n");
+        if (next === raw) return;
+        dom.captions.value = next;
+        saveCaptions();
+        state.cues = buildCues();
       }
 
       function countCues(raw) {
@@ -1199,10 +1342,7 @@
           const parsed = parseSrt(text);
           if (parsed.length) return parsed.length;
         }
-        return text
-          .split("\n")
-          .map((line) => line.trim())
-          .filter(Boolean).length;
+        return captionEntries(text).length;
       }
 
       function updateCueCount() {
@@ -1210,6 +1350,58 @@
         dom.cueCount.textContent = count
           ? count + (count === 1 ? " caption" : " captions")
           : "No captions yet";
+        dom.copyPromptBtn.disabled = count === 0;
+      }
+
+      function correctionPrompt() {
+        const captions = dom.captions.value.replace(/\r/g, "").trim();
+        return (
+          "Correct the caption text below. The speech is Romanian, so fix spelling, grammar, and missing diacritics (ă, â, î, ș, ț). Do not translate. Do not change any timestamp. Do not add, remove, merge, or reorder lines. Keep every line in the form start-end text. Reply with only the corrected lines.\n\n" +
+          captions
+        );
+      }
+
+      async function copyCorrectionPrompt() {
+        const captions = dom.captions.value.replace(/\r/g, "").trim();
+        if (!captions) {
+          setStatus("Add captions first.", "error");
+          return;
+        }
+        const prompt = correctionPrompt();
+        let copied = false;
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          try {
+            await navigator.clipboard.writeText(prompt);
+            copied = true;
+          } catch (err) {
+            copied = false;
+          }
+        }
+        if (!copied) {
+          const area = document.createElement("textarea");
+          area.value = prompt;
+          area.setAttribute("readonly", "");
+          area.style.position = "fixed";
+          area.style.left = "-999px";
+          document.body.appendChild(area);
+          area.select();
+          try {
+            copied = document.execCommand("copy");
+          } catch (err) {
+            copied = false;
+          }
+          area.remove();
+        }
+        if (!copied) {
+          setStatus("Couldn't copy the prompt.", "error");
+          return;
+        }
+        dom.copyPromptBtn.textContent = "Copied";
+        setStatus("Prompt copied.", "ok");
+        clearTimeout(state.copyTimer);
+        state.copyTimer = setTimeout(() => {
+          dom.copyPromptBtn.textContent = "Copy correction prompt";
+        }, 1600);
       }
 
       function saveCaptions() {
@@ -1219,20 +1411,6 @@
           /* private mode */
         }
         updateCueCount();
-      }
-
-      function estimateText() {
-        const minutes = Math.max(
-          1,
-          Math.ceil(((state.duration || 0) * 20) / 60),
-        );
-        let text =
-          "About " +
-          minutes +
-          (minutes === 1 ? " minute. " : " minutes. ") +
-          "Keep this page open and the screen on.";
-        if (state.duration > 45) text += " Shorter clips are safer on a phone.";
-        return text;
       }
 
       function syncThemeColor() {
@@ -1288,8 +1466,10 @@
         const h = dom.canvas.height;
         ctx.fillStyle = "#000";
         ctx.fillRect(0, 0, w, h);
-        ctx.imageSmoothingEnabled = true;
-        ctx.imageSmoothingQuality = "high";
+        const scaling =
+          dom.video.videoWidth !== w || dom.video.videoHeight !== h;
+        ctx.imageSmoothingEnabled = scaling;
+        ctx.imageSmoothingQuality = scaling ? "high" : "low";
 
         ctx.save();
         if (flipped) {
@@ -1305,85 +1485,127 @@
         if (!cue || !cue.text) return;
 
         const display = cue.text.toUpperCase();
+        const paint = captionAppearance(preset, display, w, h);
+        ctx.save();
+        ctx.shadowColor = "rgba(0,0,0,0.4)";
+        ctx.shadowBlur = 12 * paint.scale;
+        ctx.shadowOffsetY = 4 * paint.scale;
+        ctx.fillStyle = preset.bgColor;
+        roundRect(
+          ctx,
+          paint.blockX,
+          paint.blockY,
+          paint.blockW,
+          paint.blockH,
+          paint.radius,
+        );
+        ctx.fill();
+        if (preset.strokeWidth > 0) {
+          ctx.shadowColor = "transparent";
+          ctx.lineWidth = preset.strokeWidth * paint.scale;
+          ctx.strokeStyle = preset.strokeColor;
+          ctx.stroke();
+        }
+        ctx.restore();
+        ctx.font = paint.font;
+        ctx.fillStyle = preset.textColor;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        paint.lines.forEach((line) => {
+          ctx.fillText(line.text, w / 2, line.ly);
+        });
+      }
+
+      function captionAppearance(preset, text, w, h) {
+        const key =
+          preset.id + "\n" + text + "\n" + w + "\n" + h + "\n" + state.textY;
+        if (captionCache && captionCache.key === key) return captionCache;
         const scale = Math.max(w, h) / 1280;
         let fontSize = Math.round(preset.fontSize * scale);
         const minSize = Math.max(14, Math.round(20 * scale));
         const maxWidth = w * 0.86;
-        const applyFont = (size) => {
-          ctx.font =
-            preset.fontStyle +
-            " " +
-            preset.fontWeight +
-            " " +
-            size +
-            'px "' +
-            preset.fontFamily +
-            '", sans-serif';
-        };
-
-        applyFont(fontSize);
-        let lines = wrapText(ctx, display, maxWidth);
+        const fontOf = (size) =>
+          preset.fontStyle +
+          " " +
+          preset.fontWeight +
+          " " +
+          size +
+          'px "' +
+          preset.fontFamily +
+          '", sans-serif';
+        ctx.font = fontOf(fontSize);
+        const widest = (rows) =>
+          rows.reduce(
+            (max, line) => Math.max(max, ctx.measureText(line).width),
+            0,
+          );
+        let lines = wrapText(ctx, text, maxWidth);
         while (
           fontSize > minSize &&
-          (lines.length > 3 ||
-            lines.some((line) => ctx.measureText(line).width > maxWidth))
+          (lines.length > 2 || widest(lines) > maxWidth)
         ) {
           fontSize -= 2;
-          applyFont(fontSize);
-          lines = wrapText(ctx, display, maxWidth);
+          ctx.font = fontOf(fontSize);
+          lines = wrapText(ctx, text, maxWidth);
         }
-
+        if (lines.length > 2) {
+          const words = text.split(/\s+/).filter(Boolean);
+          let best = null;
+          let bestScore = Infinity;
+          for (let split = 1; split < words.length; split++) {
+            const pair = [
+              words.slice(0, split).join(" "),
+              words.slice(split).join(" "),
+            ];
+            const width = widest(pair);
+            if (width > maxWidth) continue;
+            const score = Math.abs(
+              ctx.measureText(pair[0]).width - ctx.measureText(pair[1]).width,
+            );
+            if (score < bestScore) {
+              bestScore = score;
+              best = pair;
+            }
+          }
+          lines = best || [lines[0], lines.slice(1).join(" ")];
+        }
         const padX = Math.round(preset.paddingX * scale);
         const padY = Math.round(preset.paddingY * scale);
         const radius = Math.round(preset.pillRadius * scale);
-        const lineHeight = fontSize * 1.18;
-        const gap = Math.round(8 * scale);
-        const totalH =
-          lines.length * lineHeight + Math.max(0, lines.length - 1) * gap;
+        const lineHeight = Math.round(fontSize * 1.12);
+        const innerGap = lines.length > 1 ? Math.round(fontSize * 0.22) : 0;
         const margin = Math.round(18 * scale);
+        const textWidth = widest(lines);
+        const blockW = Math.min(
+          w - margin * 2,
+          Math.ceil(textWidth + padX * 2),
+        );
+        const blockH =
+          padY * 2 + lines.length * lineHeight + Math.max(0, lines.length - 1) * innerGap;
         const position = Math.min(0.94, Math.max(0.06, state.textY || 0.78));
-        let y = h * position - totalH / 2 + lineHeight / 2;
-        const blockTop = () => y - lineHeight / 2 - padY * 0.45;
-        const blockBottom = () =>
-          y +
-          Math.max(0, lines.length - 1) * (lineHeight + gap) +
-          lineHeight / 2 +
-          padY * 0.45;
-        if (blockBottom() > h - margin) y -= blockBottom() - (h - margin);
-        if (blockTop() < margin) y += margin - blockTop();
-
-        ctx.textAlign = "center";
-        ctx.textBaseline = "middle";
-
-        lines.forEach((line, index) => {
-          const ly = y + index * (lineHeight + gap);
-          const boxW = Math.min(
-            ctx.measureText(line).width + padX * 2,
-            w - margin * 2,
-          );
-          const boxH = lineHeight + padY * 0.35;
-          const boxX = (w - boxW) / 2;
-          const boxY = ly - boxH / 2;
-          ctx.save();
-          ctx.shadowColor = "rgba(0,0,0,0.4)";
-          ctx.shadowBlur = 12 * scale;
-          ctx.shadowOffsetY = 4 * scale;
-          ctx.fillStyle = preset.bgColor;
-          roundRect(ctx, boxX, boxY, boxW, boxH, radius);
-          ctx.fill();
-          if (preset.strokeWidth > 0) {
-            ctx.shadowColor = "transparent";
-            ctx.lineWidth = preset.strokeWidth * scale;
-            ctx.strokeStyle = preset.strokeColor;
-            ctx.stroke();
-          }
-          ctx.restore();
-          applyFont(fontSize);
-          ctx.fillStyle = preset.textColor;
-          ctx.textAlign = "center";
-          ctx.textBaseline = "middle";
-          ctx.fillText(line, w / 2, ly);
-        });
+        let blockY = Math.round(h * position - blockH / 2);
+        if (blockY < margin) blockY = margin;
+        if (blockY + blockH > h - margin)
+          blockY = Math.max(margin, h - margin - blockH);
+        captionCache = {
+          key,
+          font: fontOf(fontSize),
+          scale,
+          radius,
+          blockX: Math.round((w - blockW) / 2),
+          blockY,
+          blockW,
+          blockH,
+          lines: lines.map((line, index) => ({
+            text: line,
+            ly:
+              blockY +
+              padY +
+              lineHeight / 2 +
+              index * (lineHeight + innerGap),
+          })),
+        };
+        return captionCache;
       }
 
       function updateTimeUi() {
@@ -1411,7 +1633,8 @@
         stopPreview();
         const tick = () => {
           state.previewRaf = requestAnimationFrame(tick);
-          if (state.rendering || !state.ready || state.scrubbing) return;
+          if (state.rendering || state.reading || !state.ready || state.scrubbing)
+            return;
           renderFrame(dom.video.currentTime || 0, selectedPreset(), false);
           updateTimeUi();
           if (dom.video.paused) showPlay(true);
@@ -1420,7 +1643,7 @@
       }
 
       function togglePlay() {
-        if (!state.ready || state.rendering) return;
+        if (!state.ready || state.rendering || state.reading) return;
         const video = dom.video;
         if (!video.paused) {
           video.pause();
@@ -1490,6 +1713,7 @@
       function setBusy(busy) {
         document.body.classList.toggle("is-rendering", busy);
         dom.goBtn.disabled = busy;
+        dom.readBtn.disabled = busy || !state.ready;
         dom.goBtn.textContent = busy ? "Creating videos…" : "Create 20 videos";
         dom.changeBtn.disabled = busy;
         dom.sampleBtn.disabled = busy || !supportsRecord();
@@ -1502,6 +1726,474 @@
           button.disabled = busy;
         });
         dom.zipBtn.disabled = busy || state.outputs.length === 0;
+      }
+
+      function sourceHasAudio() {
+        try {
+          const stream = dom.video.captureStream();
+          const has = stream.getAudioTracks().length > 0;
+          stream.getTracks().forEach((track) => {
+            try {
+              track.stop();
+            } catch (err) {
+              /* ignore */
+            }
+          });
+          return has;
+        } catch (err) {
+          return false;
+        }
+      }
+
+      function fastPlaybackRate() {
+        const tight =
+          (navigator.deviceMemory && navigator.deviceMemory <= 4) ||
+          window.matchMedia("(pointer: coarse)").matches ||
+          window.matchMedia("(max-width: 820px)").matches;
+        return tight ? 2 : 3;
+      }
+
+      async function supportedVideoConfig(w, h, bitrate) {
+        const codecs = [
+          "avc1.640032",
+          "avc1.640028",
+          "avc1.4d401f",
+          "avc1.42E01E",
+        ];
+        for (let i = 0; i < codecs.length; i++) {
+          const config = {
+            codec: codecs[i],
+            width: w,
+            height: h,
+            bitrate,
+            framerate: 30,
+            hardwareAcceleration: "prefer-hardware",
+            latencyMode: "quality",
+            bitrateMode: "variable",
+            avc: { format: "avc" },
+          };
+          try {
+            const result = await VideoEncoder.isConfigSupported(config);
+            if (result.supported) return result.config || config;
+          } catch (err) {
+            /* try the next profile */
+          }
+        }
+        return null;
+      }
+
+      async function beginAudioCapture() {
+        if (!state.audioCtx || !state.mediaSource || !state.audioCtx.audioWorklet)
+          return null;
+        const rate = state.audioCtx.sampleRate;
+        const channels = 2;
+        try {
+          const check = await AudioEncoder.isConfigSupported({
+            codec: "mp4a.40.2",
+            sampleRate: rate,
+            numberOfChannels: channels,
+            bitrate: 160000,
+          });
+          if (!check.supported) return null;
+        } catch (err) {
+          return null;
+        }
+        if (!state.audioCtx._sfWorklet) {
+          const source =
+            "class SFCapture extends AudioWorkletProcessor{process(inputs){const ch=inputs[0];if(ch&&ch[0]){const copy=[];for(let i=0;i<ch.length;i++)copy.push(ch[i].slice(0));this.port.postMessage(copy);}return true;}}registerProcessor('sf-capture',SFCapture);";
+          const url = URL.createObjectURL(
+            new Blob([source], { type: "application/javascript" }),
+          );
+          try {
+            await state.audioCtx.audioWorklet.addModule(url);
+            state.audioCtx._sfWorklet = true;
+          } catch (err) {
+            URL.revokeObjectURL(url);
+            return null;
+          }
+          URL.revokeObjectURL(url);
+        }
+        const chunks = [];
+        let meta = null;
+        let failed = null;
+        const encoder = new AudioEncoder({
+          output: (chunk, chunkMeta) => {
+            if (chunkMeta) meta = chunkMeta;
+            chunks.push(chunk);
+          },
+          error: (err) => {
+            failed = err || new Error("Audio encoder failed");
+          },
+        });
+        encoder.configure({
+          codec: "mp4a.40.2",
+          sampleRate: rate,
+          numberOfChannels: channels,
+          bitrate: 160000,
+        });
+        const node = new AudioWorkletNode(state.audioCtx, "sf-capture");
+        const gain = state.audioCtx.createGain();
+        gain.gain.value = 0;
+        let timestamp = 0;
+        node.port.onmessage = (event) => {
+          if (failed || encoder.state !== "configured") return;
+          const list = event.data;
+          if (!list || !list[0] || !list[0].length) return;
+          const frames = list[0].length;
+          const data = new Float32Array(frames * channels);
+          data.set(list[0], 0);
+          data.set(list[1] || list[0], frames);
+          const audioData = new AudioData({
+            format: "f32-planar",
+            sampleRate: rate,
+            numberOfFrames: frames,
+            numberOfChannels: channels,
+            timestamp,
+            data,
+          });
+          timestamp += Math.round((frames / rate) * 1e6);
+          try {
+            encoder.encode(audioData);
+          } catch (err) {
+            failed = err;
+          }
+          audioData.close();
+        };
+        try {
+          state.mediaSource.disconnect();
+        } catch (err) {
+          /* it may already be disconnected */
+        }
+        state.mediaSource.connect(node);
+        node.connect(gain);
+        gain.connect(state.audioCtx.destination);
+        return {
+          finish: async () => {
+            try {
+              node.port.onmessage = null;
+              node.disconnect();
+              gain.disconnect();
+            } catch (err) {
+              /* ignore */
+            }
+            try {
+              state.mediaSource.disconnect(node);
+            } catch (err) {
+              /* ignore */
+            }
+            if (encoder.state === "configured") {
+              try {
+                await encoder.flush();
+              } catch (err) {
+                failed = failed || err;
+              }
+            }
+            try {
+              if (encoder.state !== "closed") encoder.close();
+            } catch (err) {
+              /* ignore */
+            }
+            if (failed || !chunks.length || !meta) return null;
+            return { chunks, meta, sampleRate: rate, channels };
+          },
+        };
+      }
+
+      function addVideoChunks(muxer, chunks, meta, endUs) {
+        const sorted = chunks
+          .slice()
+          .sort((a, b) => a.timestamp - b.timestamp);
+        const first = sorted.length ? sorted[0].timestamp : 0;
+        const last = sorted.length ? sorted[sorted.length - 1].timestamp : 0;
+        const end = Math.max(endUs + first, last + 1);
+        for (let i = 0; i < sorted.length; i++) {
+          const chunk = sorted[i];
+          const next = i + 1 < sorted.length ? sorted[i + 1].timestamp : end;
+          let duration = next - chunk.timestamp;
+          if (!Number.isFinite(duration) || duration < 1) {
+            duration =
+              Number.isFinite(chunk.duration) && chunk.duration > 0
+                ? chunk.duration
+                : 33333;
+          }
+          const data = new Uint8Array(chunk.byteLength);
+          chunk.copyTo(data);
+          muxer.addVideoChunkRaw(
+            data,
+            chunk.type,
+            chunk.timestamp,
+            Math.round(duration),
+            i === 0 ? meta : undefined,
+          );
+        }
+      }
+
+      function addAudioChunk(muxer, chunk, meta) {
+        const duration = Number.isFinite(chunk.duration)
+          ? chunk.duration
+          : 21333;
+        if (duration === chunk.duration) muxer.addAudioChunk(chunk, meta);
+        else {
+          const data = new Uint8Array(chunk.byteLength);
+          chunk.copyTo(data);
+          muxer.addAudioChunkRaw(
+            data,
+            chunk.type,
+            chunk.timestamp,
+            duration,
+            meta,
+          );
+        }
+      }
+
+      function muxClip(w, h, videoChunks, videoMeta, audioPack) {
+        const target = new Mp4Muxer.ArrayBufferTarget();
+        const options = {
+          target,
+          video: { codec: "avc", width: w, height: h },
+          fastStart: "in-memory",
+          firstTimestampBehavior: "offset",
+        };
+        if (audioPack) {
+          options.audio = {
+            codec: "aac",
+            numberOfChannels: audioPack.channels,
+            sampleRate: audioPack.sampleRate,
+          };
+        }
+        const muxer = new Mp4Muxer.Muxer(options);
+        addVideoChunks(
+          muxer,
+          videoChunks,
+          videoMeta,
+          Math.round((state.duration || 0) * 1e6),
+        );
+        if (audioPack) {
+          for (let i = 0; i < audioPack.chunks.length; i++) {
+            addAudioChunk(
+              muxer,
+              audioPack.chunks[i],
+              i === 0 ? audioPack.meta : undefined,
+            );
+          }
+        }
+        muxer.finalize();
+        return new Blob([target.buffer], { type: "video/mp4" });
+      }
+
+      async function recordFast(preset, flipped, onProgress, audioPack, captureAudio) {
+        const video = dom.video;
+        const w = dom.canvas.width;
+        const h = dom.canvas.height;
+        const config = await supportedVideoConfig(
+          w,
+          h,
+          state.bitrate || chooseBitrate(w, h),
+        );
+        if (!config) throw new Error("This browser can't encode quickly.");
+        const videoChunks = [];
+        let videoMeta = null;
+        let encoderError = null;
+        const encoder = new VideoEncoder({
+          output: (chunk, meta) => {
+            if (meta && meta.decoderConfig && meta.decoderConfig.description)
+              videoMeta = meta;
+            videoChunks.push(chunk);
+          },
+          error: (err) => {
+            encoderError = err || new Error("Video encoder failed");
+          },
+        });
+        encoder.configure(config);
+        let audioSession = null;
+        let held = null;
+        let watch = 0;
+        video.pause();
+        video.loop = false;
+        video.playbackRate = captureAudio ? 1 : fastPlaybackRate();
+        video.muted = !captureAudio;
+        if (captureAudio) {
+          try {
+            audioSession = await beginAudioCapture();
+          } catch (err) {
+            audioSession = null;
+          }
+          if (!audioSession) video.muted = true;
+        }
+        try {
+          if (video.ended || video.currentTime > 0.05) {
+            await new Promise((resolve) => {
+              const done = () => {
+                video.removeEventListener("seeked", done);
+                resolve();
+              };
+              video.addEventListener("seeked", done);
+              setTimeout(done, 800);
+              try {
+                video.currentTime = 0;
+              } catch (err) {
+                done();
+              }
+            });
+          }
+          await new Promise((resolve, reject) => {
+            let stopped = false;
+            let rvfc = 0;
+            let lastMedia = -1;
+            let frames = 0;
+            let gapSum = 0;
+            let gapCount = 0;
+            let lastMove = performance.now();
+            const onEnded = () => {
+              if (!stopped) succeed();
+            };
+            const fail = (err) => {
+              if (stopped) return;
+              stopped = true;
+              video.removeEventListener("ended", onEnded);
+              if (rvfc && video.cancelVideoFrameCallback)
+                video.cancelVideoFrameCallback(rvfc);
+              reject(err instanceof Error ? err : new Error("Recording failed"));
+            };
+            const succeed = () => {
+              if (stopped) return;
+              stopped = true;
+              video.removeEventListener("ended", onEnded);
+              if (rvfc && video.cancelVideoFrameCallback)
+                video.cancelVideoFrameCallback(rvfc);
+              resolve();
+            };
+            const releaseHeld = () => {
+              if (!held) return;
+              encoder.encode(held.frame, { keyFrame: held.key });
+              held.frame.close();
+              held = null;
+            };
+            const step = (now, meta) => {
+              if (stopped) return;
+              if (encoderError) return fail(encoderError);
+              if (state.cancel) return fail(new Error("cancelled"));
+              const t =
+                meta && typeof meta.mediaTime === "number"
+                  ? meta.mediaTime
+                  : video.currentTime || 0;
+              if (t + 0.0005 < lastMedia) {
+                rvfc = video.requestVideoFrameCallback(step);
+                return;
+              }
+              if (lastMedia >= 0 && t > lastMedia) {
+                gapSum += t - lastMedia;
+                gapCount += 1;
+                if (
+                  gapCount === 6 &&
+                  video.playbackRate > 1 &&
+                  gapSum / gapCount > 0.07
+                ) {
+                  video.playbackRate = 1;
+                }
+              }
+              if (t > lastMedia + 0.0005) {
+                lastMedia = t;
+                lastMove = performance.now();
+                renderFrame(t, preset, flipped);
+                try {
+                  releaseHeld();
+                  held = {
+                    frame: new VideoFrame(dom.canvas, {
+                      timestamp: Math.max(0, Math.round(t * 1e6)),
+                      duration: 33333,
+                    }),
+                    time: t,
+                    key: frames % 30 === 0,
+                  };
+                  frames += 1;
+                } catch (err) {
+                  return fail(err);
+                }
+                if (onProgress) onProgress(t);
+              }
+              if (frames && (video.ended || t >= state.duration - 0.05))
+                return succeed();
+              if (encoder.encodeQueueSize > 12) {
+                video.pause();
+                const wait = () => {
+                  if (stopped) return;
+                  if (encoder.encodeQueueSize <= 4 || state.cancel) {
+                    if (state.cancel) return fail(new Error("cancelled"));
+                    video.play().then(() => {
+                      if (!stopped) rvfc = video.requestVideoFrameCallback(step);
+                    }).catch(fail);
+                    return;
+                  }
+                  encoder.addEventListener("dequeue", wait, { once: true });
+                };
+                wait();
+                return;
+              }
+              rvfc = video.requestVideoFrameCallback(step);
+            };
+            watch = setInterval(() => {
+              if (stopped) return;
+              if (performance.now() - lastMove > 8000)
+                fail(
+                  new Error(
+                    "Playback stalled. Keep this page open and try again.",
+                  ),
+                );
+            }, 1000);
+            video.addEventListener("ended", onEnded);
+            video.play().then(() => {
+              lastMove = performance.now();
+              rvfc = video.requestVideoFrameCallback(step);
+            }).catch(fail);
+          });
+          if (held) {
+            encoder.encode(held.frame, { keyFrame: held.key });
+            held.frame.close();
+            held = null;
+          }
+          video.pause();
+          let captured = audioPack || null;
+          if (audioSession) {
+            await new Promise((resolve) => setTimeout(resolve, 40));
+            captured = await audioSession.finish();
+            audioSession = null;
+          }
+          if (encoder.state === "configured") await encoder.flush();
+          if (encoderError) throw encoderError;
+          if (!videoChunks.length || !videoMeta)
+            throw new Error("The recording came out empty.");
+          const blob = muxClip(w, h, videoChunks, videoMeta, captured);
+          if (blob.size < 1000)
+            throw new Error(
+              "The recording came out empty. Try Chrome, and keep this page open.",
+            );
+          return { blob, audioPack: captured };
+        } finally {
+          clearInterval(watch);
+          video.pause();
+          video.playbackRate = 1;
+          if (held) {
+            try {
+              held.frame.close();
+            } catch (err) {
+              /* ignore */
+            }
+            held = null;
+          }
+          if (audioSession) {
+            try {
+              await audioSession.finish();
+            } catch (err) {
+              /* ignore */
+            }
+          }
+          try {
+            if (encoder.state !== "closed") encoder.close();
+          } catch (err) {
+            /* ignore */
+          }
+        }
       }
 
       function recordVariation(preset, flipped, onProgress) {
@@ -1783,15 +2475,9 @@
       }
 
       function fileNameFor(task) {
-        const side = task.flipped ? "flipped" : "normal";
-        return (
-          String(task.n).padStart(2, "0") +
-          "-" +
-          side +
-          "-" +
-          slug(task.preset.name) +
-          ".mp4"
-        );
+        const theme = fileStem(task.preset.name);
+        const flipped = task.flipped ? " flipped" : "";
+        return state.sourceName + " - " + theme + flipped + ".mp4";
       }
 
       function updateGroupTitles() {
@@ -1939,7 +2625,7 @@
       async function onZip() {
         if (!state.outputs.length || state.rendering) return;
         if (state.zipBlob) {
-          saveBlob(state.zipBlob, "subforge-20-videos.zip");
+          saveBlob(state.zipBlob, state.sourceName + ".zip");
           return;
         }
         if (typeof JSZip === "undefined") {
@@ -1963,7 +2649,7 @@
           if (touch) setStatus("Zip is ready. Tap Save zip.", "ok");
           else {
             if (dom.status.classList.contains("error")) setStatus("");
-            saveBlob(state.zipBlob, "subforge-20-videos.zip");
+            saveBlob(state.zipBlob, state.sourceName + ".zip");
           }
         } catch (err) {
           console.error(err);
@@ -1977,7 +2663,7 @@
       }
 
       async function createAll() {
-        if (!state.ready || state.rendering) return;
+        if (!state.ready || state.rendering || state.reading) return;
         if (!supportsRecord()) {
           setStatus(
             "This browser can't save MP4. Open the page in Chrome.",
@@ -2015,6 +2701,17 @@
         );
 
         let done = 0;
+        let fast = canFastEncode();
+        let audioPack = null;
+        let captureAudio = fast && !state.silent && sourceHasAudio();
+        const report = (index) => (time) => {
+          const clip = Math.max(
+            0,
+            Math.min(time / Math.max(state.duration, 0.1), 1),
+          );
+          dom.barFill.style.width =
+            (((index + clip) / tasks.length) * 100).toFixed(1) + "%";
+        };
         try {
           for (let i = 0; i < tasks.length; i++) {
             if (state.cancel) break;
@@ -2028,19 +2725,40 @@
               task.preset.name +
               (task.flipped ? ", flipped" : "");
             dom.progressLabel.textContent = label;
-            let blob;
-            try {
+            let blob = null;
+            if (fast) {
+              try {
+                const result = await recordFast(
+                  task.preset,
+                  task.flipped,
+                  report(i),
+                  audioPack,
+                  captureAudio,
+                );
+                blob = result.blob;
+                if (captureAudio) {
+                  captureAudio = false;
+                  if (result.audioPack) audioPack = result.audioPack;
+                  else {
+                    state.silent = true;
+                    setStatus(
+                      "Audio couldn't be captured. The videos will be silent.",
+                      "error",
+                    );
+                  }
+                }
+              } catch (err) {
+                if (state.cancel || (err && err.message === "cancelled"))
+                  throw err;
+                console.error(err);
+                fast = false;
+              }
+            }
+            if (!blob) try {
               blob = await recordVariation(
                 task.preset,
                 task.flipped,
-                (time) => {
-                  const clip = Math.max(
-                    0,
-                    Math.min(time / Math.max(state.duration, 0.1), 1),
-                  );
-                  dom.barFill.style.width =
-                    (((i + clip) / tasks.length) * 100).toFixed(1) + "%";
-                },
+                report(i),
               );
             } catch (err) {
               if (state.cancel || (err && err.message === "cancelled"))
@@ -2199,11 +2917,12 @@
         state.videoUrl = url;
         if (previous && previous !== url) URL.revokeObjectURL(previous);
 
-        state.duration = video.duration;
-        const size = evenSize(video.videoWidth, video.videoHeight);
+      state.duration = video.duration;
+      stampCaptions();
+      const size = evenSize(video.videoWidth, video.videoHeight);
         state.outW = size.w;
         state.outH = size.h;
-        state.bitrate = size.w * size.h > 1000000 ? 4000000 : 2500000;
+        state.bitrate = chooseBitrate(size.w, size.h);
         dom.canvas.width = size.w;
         dom.canvas.height = size.h;
         const ratio = size.w + " / " + size.h;
@@ -2211,12 +2930,13 @@
         dom.mirrorGrid.style.setProperty("--ratio", ratio);
 
         state.cues = buildCues();
+        state.sourceName = fileStem(name);
         dom.fileMeta.textContent =
           name + " · " + formatTime(state.duration, true);
-        dom.estimate.textContent = estimateText();
         dom.picker.hidden = true;
         dom.editor.hidden = false;
         state.ready = true;
+        dom.readBtn.disabled = state.rendering || state.reading;
         layoutCanvas();
         requestAnimationFrame(layoutCanvas);
 
@@ -2253,8 +2973,488 @@
         setStatus("");
       }
 
+      const SPEECH_WORKER_SOURCE = [
+        "import { pipeline, env } from 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.8.1';",
+        "env.allowLocalModels = false;",
+        "env.useBrowserCache = true;",
+        "if (env.backends && env.backends.onnx && env.backends.onnx.wasm) env.backends.onnx.wasm.numThreads = 1;",
+        "let transcriber = null;",
+        "let loadedModel = '';",
+        "function report(info) { self.postMessage({ type: 'progress', info: info || {} }); }",
+        "async function loadTranscriber(model) {",
+        "  if (transcriber && loadedModel === model) return transcriber;",
+        "  transcriber = null;",
+        "  loadedModel = '';",
+        "  const created = await pipeline('automatic-speech-recognition', model, {",
+        "    dtype: 'q8',",
+        "    device: 'wasm',",
+        "    progress_callback: report,",
+        "  });",
+        "  transcriber = created;",
+        "  loadedModel = model;",
+        "  return created;",
+        "}",
+        "self.onmessage = async (event) => {",
+        "  const data = event.data || {};",
+        "  if (data.type !== 'transcribe') return;",
+        "  try {",
+        "    let model = data.model || 'onnx-community/whisper-base';",
+        "    let engine;",
+        "    try { engine = await loadTranscriber(model); }",
+        "    catch (err) {",
+        "      if (model === 'onnx-community/whisper-base') throw err;",
+        "      model = 'onnx-community/whisper-base';",
+        "      engine = await loadTranscriber(model);",
+        "    }",
+        "    report({ status: 'writing', progress: 8 });",
+        "    const result = await engine(data.audio, {",
+        "      language: 'romanian',",
+        "      task: 'transcribe',",
+        "      return_timestamps: true,",
+        "      chunk_length_s: 30,",
+        "      stride_length_s: 5,",
+        "      do_sample: false,",
+        "    });",
+        "    const chunks = (result && result.chunks) || [];",
+        "    self.postMessage({",
+        "      type: 'done',",
+        "      text: (result && result.text) || '',",
+        "      chunks: chunks.map((chunk) => ({",
+        "        text: chunk.text || '',",
+        "        start: chunk.timestamp ? chunk.timestamp[0] : 0,",
+        "        end: chunk.timestamp ? chunk.timestamp[1] : null,",
+        "      })),",
+        "    });",
+        "  } catch (err) {",
+        "    self.postMessage({",
+        "      type: 'error',",
+        "      message: err && err.message ? err.message : 'Could not read the speech.',",
+        "    });",
+        "  }",
+        "};",
+      ].join("\n");
+
+      function speechModelId() {
+        const tight =
+          (navigator.deviceMemory && navigator.deviceMemory <= 4) ||
+          window.matchMedia("(pointer: coarse)").matches ||
+          window.matchMedia("(max-width: 820px)").matches;
+        return tight
+          ? "onnx-community/whisper-base"
+          : "onnx-community/whisper-small";
+      }
+
+      function showReadProgress(label, ratio) {
+        dom.progress.hidden = false;
+        dom.progressLabel.textContent = label;
+        dom.barFill.style.width =
+          Math.max(0, Math.min(100, Math.round((ratio || 0) * 100))) + "%";
+        dom.stopBtn.disabled = false;
+      }
+
+      function setReading(active) {
+        state.reading = active;
+        const locked = active || state.rendering;
+        dom.readBtn.disabled = locked || !state.ready;
+        dom.goBtn.disabled = locked || !state.ready;
+        dom.changeBtn.disabled = locked;
+        dom.sampleBtn.disabled = locked || !supportsRecord();
+        dom.captions.disabled = locked;
+        dom.scrub.disabled = locked;
+        dom.textY.disabled = locked;
+        dom.playBtn.disabled = locked;
+        dom.styles.querySelectorAll("button").forEach((button) => {
+          button.disabled = locked;
+        });
+        dom.zipBtn.disabled = locked || state.outputs.length === 0;
+        if (!state.rendering) {
+          dom.progress.hidden = !active;
+          if (!active) dom.barFill.style.width = "0%";
+        }
+      }
+
+      function downmixAudio(buffer) {
+        const length = buffer.length;
+        const channels = buffer.numberOfChannels;
+        const mono = new Float32Array(length);
+        for (let c = 0; c < channels; c++) {
+          const data = buffer.getChannelData(c);
+          for (let i = 0; i < length; i++) mono[i] += data[i];
+        }
+        if (channels > 1) {
+          for (let i = 0; i < length; i++) mono[i] /= channels;
+        }
+        return mono;
+      }
+
+      function resampleLinear(input, fromRate, toRate) {
+        if (!input.length || fromRate === toRate) return input;
+        const outLength = Math.max(
+          1,
+          Math.round((input.length * toRate) / fromRate),
+        );
+        const out = new Float32Array(outLength);
+        const scale = (input.length - 1) / Math.max(1, outLength - 1);
+        for (let i = 0; i < outLength; i++) {
+          const pos = i * scale;
+          const i0 = Math.floor(pos);
+          const i1 = Math.min(i0 + 1, input.length - 1);
+          const frac = pos - i0;
+          out[i] = input[i0] * (1 - frac) + input[i1] * frac;
+        }
+        return out;
+      }
+
+      async function resampleTo16k(input, fromRate) {
+        if (fromRate === 16000) return input;
+        const outLength = Math.max(
+          1,
+          Math.round((input.length * 16000) / fromRate),
+        );
+        try {
+          const offline = new OfflineAudioContext(1, outLength, 16000);
+          const buffer = offline.createBuffer(1, input.length, fromRate);
+          buffer.copyToChannel(input, 0);
+          const source = offline.createBufferSource();
+          source.buffer = buffer;
+          source.connect(offline.destination);
+          source.start();
+          const rendered = await offline.startRendering();
+          return rendered.getChannelData(0).slice();
+        } catch (err) {
+          return resampleLinear(input, fromRate, 16000);
+        }
+      }
+
+      async function audioFromVideo() {
+        if (!state.videoUrl) throw new Error("Open a video first.");
+        const response = await fetch(state.videoUrl);
+        if (!response.ok) throw new Error("Couldn't read the video's sound.");
+        const blob = await response.blob();
+        const media = await import(
+          "https://cdn.jsdelivr.net/npm/mediabunny@1.66.5/+esm"
+        );
+        const input = new media.Input({
+          formats: media.ALL_FORMATS,
+          source: new media.BlobSource(blob),
+        });
+        let track = null;
+        try {
+          track = await input.getPrimaryAudioTrack();
+        } catch (err) {
+          throw new Error("Couldn't read the sound in this video.");
+        }
+        if (!track) throw new Error("This video has no sound to read.");
+        let decodable = false;
+        try {
+          decodable = await track.canDecode();
+        } catch (err) {
+          decodable = false;
+        }
+        if (!decodable)
+          throw new Error("This video's sound can't be read in Chrome.");
+        let duration = state.duration || 0;
+        try {
+          const trackDuration = await track.computeDuration();
+          if (trackDuration > 0) duration = trackDuration;
+        } catch (err) {
+          /* the picture length is already known */
+        }
+        const sink = new media.AudioBufferSink(track);
+        const pieces = [];
+        let rate = 0;
+        let endSample = 0;
+        for await (const piece of sink.buffers()) {
+          if (state.cancelRead) throw new Error("cancelled");
+          const buffer = piece && piece.buffer;
+          if (!buffer || !buffer.length) continue;
+          rate = buffer.sampleRate || rate;
+          const mono = downmixAudio(buffer);
+          const start = Math.max(
+            0,
+            Math.round((piece.timestamp || 0) * rate),
+          );
+          pieces.push({ start: start, data: mono });
+          endSample = Math.max(endSample, start + mono.length);
+          showReadProgress(
+            "Reading the sound…",
+            duration > 0 ? Math.min(0.98, start / rate / duration) : 0.1,
+          );
+        }
+        if (!pieces.length || !rate || endSample < rate * 0.15)
+          throw new Error("This video has no sound to read.");
+        const mono = new Float32Array(endSample);
+        for (let i = 0; i < pieces.length; i++)
+          mono.set(pieces[i].data, pieces[i].start);
+        return resampleTo16k(mono, rate);
+      }
+
+      function speechEnvelope(samples) {
+        const hop = 1600;
+        const bins = Math.max(1, Math.ceil(samples.length / hop));
+        const envelope = new Float32Array(bins);
+        for (let i = 0; i < bins; i++) {
+          const start = i * hop;
+          const end = Math.min(samples.length, start + hop);
+          let sum = 0;
+          for (let n = start; n < end; n++) sum += samples[n] * samples[n];
+          envelope[i] = Math.sqrt(sum / Math.max(1, end - start));
+        }
+        return envelope;
+      }
+
+      function envelopeLevel(envelope, start, end) {
+        const from = Math.max(0, Math.floor(start * 10));
+        const to = Math.min(
+          envelope.length,
+          Math.max(from + 1, Math.ceil(end * 10)),
+        );
+        let peak = 0;
+        for (let i = from; i < to; i++) peak = Math.max(peak, envelope[i]);
+        return peak;
+      }
+
+      function cleanSpeechText(text) {
+        return String(text || "")
+          .replace(/<\|[^|]*\|>/g, " ")
+          .replace(/\[[^\]]*\]/g, " ")
+          .replace(/\([^)]*\)/g, " ")
+          .replace(/[♪♫]+/g, " ")
+          .replace(/\s+/g, " ")
+          .trim();
+      }
+
+      function isGhostCaption(text) {
+        const plain = text
+          .toLowerCase()
+          .normalize("NFD")
+          .replace(/[\u0300-\u036f]/g, "")
+          .replace(/[^a-z0-9\s]/g, "")
+          .replace(/\s+/g, " ")
+          .trim();
+        if (!plain) return true;
+        if (
+          plain.startsWith("subtitrare realizat") ||
+          plain.startsWith("subtitrari realizat")
+        )
+          return true;
+        return (
+          plain === "multumesc pentru vizionare" ||
+          plain === "va multumesc pentru vizionare" ||
+          plain === "mersi pentru vizionare" ||
+          plain === "thanks for watching" ||
+          plain === "thank you for watching"
+        );
+      }
+
+      function splitSpeechCue(cue) {
+        const words = cue.text.split(/\s+/).filter(Boolean);
+        if (words.length <= 8) return [cue];
+        const parts = [];
+        for (let i = 0; i < words.length; i += 8)
+          parts.push(words.slice(i, i + 8).join(" "));
+        const span = Math.max(0.2, cue.end - cue.start);
+        const weight = parts.map((part) => Math.max(1, part.length));
+        const total = weight.reduce((sum, value) => sum + value, 0);
+        let cursor = cue.start;
+        return parts.map((text, index) => {
+          const start = cursor;
+          cursor += span * (weight[index] / total);
+          const end = index === parts.length - 1 ? cue.end : cursor;
+          return { start: start, end: Math.max(end, start + 0.2), text: text };
+        });
+      }
+
+      function cuesFromSpeech(chunks, duration, envelope) {
+        const raw = [];
+        let previous = "";
+        const limit = duration > 0 ? duration : 0;
+        for (let i = 0; i < chunks.length; i++) {
+          const text = cleanSpeechText(chunks[i].text);
+          if (!text || !/\p{L}/u.test(text) || isGhostCaption(text)) continue;
+          const start = Math.max(0, Number(chunks[i].start) || 0);
+          let end = Number(chunks[i].end);
+          if (!Number.isFinite(end)) {
+            const next = chunks[i + 1] ? Number(chunks[i + 1].start) : limit;
+            end = Number.isFinite(next) && next > start ? next : start + 2;
+          }
+          if (limit) end = Math.min(limit, end);
+          end = Math.max(end, start + 0.2);
+          if (envelope && envelopeLevel(envelope, start, end) < 0.004) continue;
+          const key = text.toLowerCase();
+          if (key === previous) continue;
+          previous = key;
+          raw.push({ start: start, end: end, text: text });
+        }
+        const split = [];
+        raw.forEach((cue) => {
+          splitSpeechCue(cue).forEach((part) => split.push(part));
+        });
+        split.sort((a, b) => a.start - b.start);
+        for (let i = 0; i < split.length; i++) {
+          const nextStart =
+            i + 1 < split.length ? split[i + 1].start : limit || split[i].end;
+          if (split[i].end > nextStart)
+            split[i].end = Math.max(split[i].start + 0.2, nextStart);
+        }
+        return split.filter((cue) => cue.end > cue.start);
+      }
+
+      function ensureSpeechWorker() {
+        if (state.speechWorker) return state.speechWorker;
+        const url = URL.createObjectURL(
+          new Blob([SPEECH_WORKER_SOURCE], { type: "application/javascript" }),
+        );
+        state.speechWorkerUrl = url;
+        state.speechWorker = new Worker(url, { type: "module" });
+        return state.speechWorker;
+      }
+
+      function transcribeAudio(samples, model) {
+        const worker = ensureSpeechWorker();
+        return new Promise((resolve, reject) => {
+          state.rejectRead = reject;
+          const finish = (fn, value) => {
+            worker.removeEventListener("message", onMessage);
+            worker.removeEventListener("error", onError);
+            if (state.rejectRead === reject) state.rejectRead = null;
+            fn(value);
+          };
+          const onMessage = (event) => {
+            const data = event.data || {};
+            if (data.type === "progress") {
+              const info = data.info || {};
+              if (info.status === "progress") {
+                showReadProgress(
+                  "Downloading the speech model… " +
+                    Math.round(info.progress || 0) +
+                    "%",
+                  (info.progress || 0) / 100,
+                );
+              } else if (info.status === "writing") {
+                showReadProgress("Writing the Romanian captions…", 0.15);
+              } else if (
+                info.status === "initiate" ||
+                info.status === "download"
+              ) {
+                showReadProgress(
+                  "Downloading the speech model. This happens once.",
+                  0.03,
+                );
+              }
+              return;
+            }
+            if (state.cancelRead) return;
+            if (data.type === "done") finish(resolve, data);
+            else if (data.type === "error")
+              finish(
+                reject,
+                new Error(data.message || "Couldn't read the speech."),
+              );
+          };
+          const onError = () => {
+            finish(
+              reject,
+              new Error(
+                state.cancelRead
+                  ? "cancelled"
+                  : "Couldn't load the speech tool. Check your connection and try again.",
+              ),
+            );
+          };
+          worker.addEventListener("message", onMessage);
+          worker.addEventListener("error", onError);
+          const copy = new Float32Array(samples);
+          worker.postMessage({ type: "transcribe", audio: copy, model: model }, [
+            copy.buffer,
+          ]);
+        });
+      }
+
+      async function readCaptions() {
+        if (!state.ready || state.rendering || state.reading) return;
+        state.cancelRead = false;
+        dom.video.pause();
+        showPlay(true);
+        setReading(true);
+        showReadProgress("Reading the sound…", 0.02);
+        setStatus("");
+        await holdScreenOn();
+        let pulse = 0;
+        try {
+          const samples = await audioFromVideo();
+          if (state.cancelRead) throw new Error("cancelled");
+          const envelope = speechEnvelope(samples);
+          let loud = 0;
+          for (let i = 0; i < envelope.length; i++)
+            loud = Math.max(loud, envelope[i]);
+          if (loud < 0.004)
+            throw new Error("This video has no speech to read.");
+          const seconds = samples.length / 16000;
+          let writeStarted = 0;
+          pulse = setInterval(() => {
+            if (!state.reading || state.cancelRead) return;
+            const label = dom.progressLabel.textContent || "";
+            if (label.indexOf("Writing") !== 0) return;
+            if (!writeStarted) writeStarted = performance.now();
+            const gone = (performance.now() - writeStarted) / 1000;
+            showReadProgress(
+              "Writing the Romanian captions…",
+              Math.min(0.92, 0.2 + gone / Math.max(6, seconds * 1.5)),
+            );
+          }, 700);
+          const result = await transcribeAudio(samples, speechModelId());
+          let cues = cuesFromSpeech(
+            (result && result.chunks) || [],
+            state.duration || seconds,
+            envelope,
+          );
+          const fallback = cleanSpeechText(result && result.text);
+          if (!cues.length && fallback && !isGhostCaption(fallback)) {
+            cues = [
+              {
+                start: 0,
+                end: Math.max(0.4, state.duration || seconds),
+                text: fallback,
+              },
+            ];
+          }
+          if (!cues.length)
+            throw new Error(
+              "No Romanian speech found. You can type the captions.",
+            );
+          dom.captions.value = cues.map(formatCueLine).join("\n");
+          saveCaptions();
+          state.cues = buildCues();
+          const at = state.cues.length ? state.cues[0].start : 0;
+          try {
+            dom.video.currentTime = at;
+          } catch (err) {
+            /* the preview stays where it is */
+          }
+          renderFrame(at, selectedPreset(), false);
+          updateTimeUi();
+          setStatus(
+            "Captions added. Check the lines, then create the videos.",
+            "ok",
+          );
+        } catch (err) {
+          if (state.cancelRead || (err && err.message === "cancelled"))
+            setStatus("");
+          else
+            setStatus(
+              (err && err.message) || "Couldn't read the speech.",
+              "error",
+            );
+        } finally {
+          if (pulse) clearInterval(pulse);
+          setReading(false);
+          if (!state.rendering) releaseWake();
+        }
+      }
+
       async function openFile(file) {
-        if (!file || state.rendering) return;
+        if (!file || state.rendering || state.reading) return;
         if (file.type && !file.type.startsWith("video/")) {
           const target = dom.editor.hidden ? dom.pickerStatus : dom.status;
           target.textContent = "Choose a video file.";
@@ -2277,7 +3477,8 @@
       }
 
       async function makeSample() {
-        if (state.rendering || state.makingSample || !supportsRecord()) return;
+        if (state.rendering || state.reading || state.makingSample || !supportsRecord())
+          return;
         state.makingSample = true;
         dom.sampleBtn.disabled = true;
         dom.pickerStatus.textContent = "Making a sample…";
@@ -2392,18 +3593,12 @@
             dom.styles.querySelectorAll("button").forEach((el) => {
               el.setAttribute("aria-pressed", el === button ? "true" : "false");
             });
-            dom.styleHint.textContent =
-              preset.name +
-              ". All 10 styles are created, then flipped. Captions stay readable.";
             state.cues = buildCues();
             if (state.ready)
               renderFrame(dom.video.currentTime || 0, preset, false);
           });
           dom.styles.appendChild(button);
         });
-        dom.styleHint.textContent =
-          selectedPreset().name +
-          ". All 10 styles are created, then flipped. Captions stay readable.";
       }
 
       async function preloadFonts() {
@@ -2441,6 +3636,11 @@
           state.cues = buildCues();
           if (state.cues.length && dom.status.classList.contains("error"))
             setStatus("");
+          if (state.ready && !state.rendering)
+            renderFrame(dom.video.currentTime || 0, selectedPreset(), false);
+        });
+        dom.captions.addEventListener("blur", () => {
+          stampCaptions();
           if (state.ready && !state.rendering)
             renderFrame(dom.video.currentTime || 0, selectedPreset(), false);
         });
@@ -2522,7 +3722,24 @@
           updateTimeUi();
         });
         dom.goBtn.addEventListener("click", createAll);
+        dom.readBtn.addEventListener("click", readCaptions);
+        dom.copyPromptBtn.addEventListener("click", copyCorrectionPrompt);
         dom.stopBtn.addEventListener("click", () => {
+          if (state.reading) {
+            state.cancelRead = true;
+            dom.progressLabel.textContent = "Stopping…";
+            dom.stopBtn.disabled = true;
+            if (state.speechWorker) {
+              state.speechWorker.terminate();
+              state.speechWorker = null;
+            }
+            if (state.rejectRead) {
+              const reject = state.rejectRead;
+              state.rejectRead = null;
+              reject(new Error("cancelled"));
+            }
+            return;
+          }
           if (!state.rendering) return;
           state.cancel = true;
           dom.progressLabel.textContent = "Stopping…";
@@ -2550,6 +3767,16 @@
         document.addEventListener("visibilitychange", () => {
           if (document.visibilityState === "visible" && state.rendering)
             holdScreenOn();
+        });
+        window.addEventListener("beforeunload", (event) => {
+          const busy =
+            state.ready ||
+            state.rendering ||
+            state.reading ||
+            state.outputs.length > 0;
+          if (!busy) return;
+          event.preventDefault();
+          event.returnValue = "";
         });
         window
           .matchMedia("(prefers-color-scheme: dark)")
