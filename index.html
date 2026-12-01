@@ -279,6 +279,141 @@
         font-size: 12px;
         font-variant-numeric: tabular-nums;
       }
+      .timeline {
+        margin-top: 10px;
+      }
+      .timeline-hint {
+        margin-bottom: 6px;
+      }
+      .timeline-scroll {
+        overflow-x: auto;
+        overflow-y: hidden;
+        border: 1px solid var(--line-strong);
+        border-radius: 14px;
+        background: #121826;
+        touch-action: pan-x;
+      }
+      @media (min-width: 821px) {
+        .timeline {
+          --timeline-wide: min(1280px, calc(100vw - 64px));
+          width: var(--timeline-wide);
+          margin-left: calc((100% - var(--timeline-wide)) / 2);
+        }
+      }
+      .timeline.is-locked {
+        opacity: 0.5;
+        pointer-events: none;
+      }
+      .timeline-inner {
+        position: relative;
+        min-width: 100%;
+        height: 92px;
+      }
+      .timeline-ruler {
+        position: relative;
+        height: 28px;
+        border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+        color: #c5d0e6;
+        font-size: 11px;
+        font-variant-numeric: tabular-nums;
+        touch-action: pan-x;
+        cursor: pointer;
+      }
+      .tick {
+        position: absolute;
+        top: 12px;
+        height: 16px;
+        border-left: 1px solid rgba(255, 255, 255, 0.28);
+      }
+      .tick.is-major {
+        top: 0;
+        height: 28px;
+        padding-left: 4px;
+        line-height: 16px;
+        white-space: nowrap;
+      }
+      .timeline-track {
+        position: relative;
+        height: 64px;
+      }
+      .timeline-empty {
+        position: absolute;
+        inset: 0;
+        display: grid;
+        place-items: center;
+        color: #9aa6bd;
+        font-size: 13px;
+      }
+      .clip {
+        position: absolute;
+        top: 18px;
+        height: 28px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 0 3px;
+        border: 0;
+        border-radius: 6px;
+        background: #3b82f6;
+        color: #fff;
+        font-size: 12px;
+        font-weight: 700;
+        line-height: 1;
+        text-align: center;
+        overflow: visible;
+        touch-action: none;
+        z-index: 1;
+      }
+      .clip.is-on,
+      .clip.is-hot {
+        background: #60a5fa;
+        z-index: 5;
+      }
+      .clip-text {
+        display: block;
+        max-width: 100%;
+        overflow: hidden;
+        white-space: nowrap;
+        text-overflow: ellipsis;
+        pointer-events: none;
+      }
+      .clip-edge {
+        position: absolute;
+        width: 18px;
+        height: 100%;
+        touch-action: none;
+        z-index: 6;
+      }
+      .clip-edge[data-edge="start"] {
+        left: -14px;
+        top: 0;
+        cursor: w-resize;
+      }
+      .clip-edge[data-edge="end"] {
+        right: -14px;
+        top: 0;
+        cursor: e-resize;
+      }
+      .timeline-playhead {
+        position: absolute;
+        top: 0;
+        bottom: 0;
+        left: 0;
+        width: 2px;
+        margin-left: -1px;
+        background: #fb7185;
+        pointer-events: none;
+        z-index: 4;
+      }
+      .timeline-playhead::before {
+        content: "";
+        position: absolute;
+        top: 0;
+        left: -5px;
+        border-left: 6px solid transparent;
+        border-right: 6px solid transparent;
+        border-top: 8px solid #fb7185;
+      }
       .progress {
         position: sticky;
         top: 0;
@@ -714,6 +849,16 @@
           <div class="time-row"><span id="timeLabel">0:00 / 0:00</span></div>
         </div>
 
+        <div class="timeline" id="timeline">
+          <div class="timeline-scroll" id="timelineScroll">
+            <div class="timeline-inner" id="timelineInner">
+              <div class="timeline-ruler" id="timelineRuler"></div>
+              <div class="timeline-track" id="timelineTrack"></div>
+              <div class="timeline-playhead" id="timelinePlayhead" hidden></div>
+            </div>
+          </div>
+        </div>
+
         <div class="y-control">
           <div class="label-row">
             <label for="fontSize">Font size</label>
@@ -763,8 +908,7 @@
         <div class="field">
           <label for="captions">Captions</label>
           <p class="hint">
-            Each line has a start and end time. Change the times to move a
-            caption.
+            Edit the words here. The times follow the timeline.
           </p>
           <button type="button" id="readBtn" class="secondary" disabled>
             Transcribe
@@ -986,6 +1130,8 @@
       ];
 
       const CAPTION_KEY = "subforge.captions";
+      // Paste the deployed speech service address here. Leave blank to read speech in this browser.
+      const SPEECH_ENDPOINT = "https://subforge-speech.hbnt7tm4wh.workers.dev";
 
       const dom = {
         unsupported: document.getElementById("unsupported"),
@@ -1002,6 +1148,12 @@
         iconPause: document.getElementById("iconPause"),
         scrub: document.getElementById("scrub"),
         timeLabel: document.getElementById("timeLabel"),
+        timeline: document.getElementById("timeline"),
+        timelineScroll: document.getElementById("timelineScroll"),
+        timelineInner: document.getElementById("timelineInner"),
+        timelineRuler: document.getElementById("timelineRuler"),
+        timelineTrack: document.getElementById("timelineTrack"),
+        timelinePlayhead: document.getElementById("timelinePlayhead"),
         progress: document.getElementById("progress"),
         barFill: document.getElementById("barFill"),
         progressLabel: document.getElementById("progressLabel"),
@@ -1049,10 +1201,13 @@
         cancel: false,
         cancelRead: false,
         speechWorker: null,
+        speechAbort: null,
         rejectRead: null,
         copyTimer: 0,
         silent: false,
         scrubbing: false,
+        timelinePx: 0,
+        timelineDrag: null,
         duration: 0,
         hasAudio: false,
         renderStarted: 0,
@@ -1699,6 +1854,350 @@
           formatTime(cur) + " / " + formatTime(dur, true);
         if (!state.scrubbing && dur > 0)
           dom.scrub.value = String(Math.round((cur / dur) * 1000));
+        placePlayhead();
+      }
+
+      const TIMELINE_PAD = 32;
+
+      function timelineX(time) {
+        return TIMELINE_PAD + (Number(time) || 0) * (state.timelinePx || 0);
+      }
+
+      function snapTime(value) {
+        return Math.max(0, Math.round((Number(value) || 0) * 10) / 10);
+      }
+
+      function timelineDuration() {
+        const cues = state.cues && state.cues.length ? state.cues : buildCues();
+        const last = cues.reduce((end, cue) => Math.max(end, cue.end || 0), 0);
+        return Math.max(state.duration || 0, last, 1);
+      }
+
+      function timelineScale() {
+        const duration = timelineDuration();
+        const view = dom.timelineScroll.clientWidth || 320;
+        const px = Math.max(64, view / duration);
+        return {
+          duration,
+          px,
+          width: Math.max(view, Math.ceil(duration * px) + TIMELINE_PAD * 2),
+        };
+      }
+
+      function placePlayhead() {
+        const px = state.timelinePx;
+        if (!px || !state.ready) {
+          dom.timelinePlayhead.hidden = true;
+          return;
+        }
+        const x = timelineX(dom.video.currentTime || 0);
+        dom.timelinePlayhead.hidden = false;
+        dom.timelinePlayhead.style.transform = "translateX(" + x + "px)";
+        const time = dom.video.currentTime || 0;
+        dom.timelineTrack.querySelectorAll(".clip").forEach((clip) => {
+          const start = Number(clip.dataset.start);
+          const end = Number(clip.dataset.end);
+          clip.classList.toggle("is-on", time >= start && time < end);
+        });
+        if (state.timelineDrag || dom.video.paused) return;
+        const scroller = dom.timelineScroll;
+        const left = scroller.scrollLeft;
+        const right = left + scroller.clientWidth;
+        if (x < left + 20 || x > right - 20)
+          scroller.scrollLeft = Math.max(0, x - scroller.clientWidth * 0.35);
+      }
+
+      function seekPreview(time) {
+        const dur = state.duration || 0;
+        const next = dur ? Math.max(0, Math.min(dur, time)) : Math.max(0, time);
+        if (state.ready) {
+          try {
+            dom.video.currentTime = next;
+          } catch (err) {
+            /* the preview stays put */
+          }
+          renderFrame(next, selectedPreset(), false);
+        }
+        updateTimeUi();
+      }
+
+      function writeCueList(cues) {
+        const ordered = cues
+          .slice()
+          .sort((a, b) => a.start - b.start || a.end - b.end);
+        dom.captions.value = ordered.map(formatCueLine).join("\n");
+        saveCaptions();
+        state.cues = ordered;
+        return ordered;
+      }
+
+      function renderTimeline() {
+        const scale = timelineScale();
+        state.timelinePx = scale.px;
+        dom.timelineInner.style.width = scale.width + "px";
+        dom.timelineRuler.replaceChildren();
+        dom.timelineTrack.replaceChildren();
+        const step = scale.px >= 52 ? 1 : 5;
+        for (let mark = 0; mark <= scale.duration + 0.001; mark += step) {
+          const tick = document.createElement("span");
+          tick.className = "tick" + (mark % 5 === 0 ? " is-major" : "");
+          tick.style.left = timelineX(mark) + "px";
+          if (mark % 5 === 0) tick.textContent = mark + "s";
+          dom.timelineRuler.appendChild(tick);
+        }
+        const cues = buildCues();
+        state.cues = cues;
+        if (!cues.length) {
+          const empty = document.createElement("p");
+          empty.className = "timeline-empty";
+          empty.textContent = "Captions land on this line";
+          dom.timelineTrack.appendChild(empty);
+          placePlayhead();
+          return;
+        }
+        cues.forEach((cue, index) => {
+          const clip = document.createElement("button");
+          clip.type = "button";
+          clip.className = "clip";
+          const left = timelineX(cue.start);
+          const width = Math.max(10, (cue.end - cue.start) * scale.px);
+          clip.style.left = left + "px";
+          clip.style.width = width + "px";
+          clip.dataset.index = String(index);
+          clip.dataset.start = String(cue.start);
+          clip.dataset.end = String(cue.end);
+          clip.setAttribute(
+            "aria-label",
+            cue.text +
+              ", " +
+              formatStamp(cue.start) +
+              " to " +
+              formatStamp(cue.end),
+          );
+          const startEdge = document.createElement("span");
+          startEdge.className = "clip-edge";
+          startEdge.dataset.edge = "start";
+          const endEdge = document.createElement("span");
+          endEdge.className = "clip-edge";
+          endEdge.dataset.edge = "end";
+          const label = document.createElement("span");
+          label.className = "clip-text";
+          label.textContent = cue.text;
+          clip.append(startEdge, endEdge, label);
+          clip.addEventListener("pointerdown", onClipPointerDown);
+          clip.addEventListener("keydown", onClipKey);
+          dom.timelineTrack.appendChild(clip);
+        });
+        placePlayhead();
+      }
+
+      function cueRange(mode, originStart, originEnd, start, end) {
+        const dur = state.duration || 0;
+        const length = Math.max(0.2, originEnd - originStart);
+        if (mode === "move") {
+          let nextStart = snapTime(start);
+          if (dur)
+            nextStart = Math.min(
+              nextStart,
+              Math.max(0, snapTime(dur - length)),
+            );
+          nextStart = Math.max(0, nextStart);
+          let nextEnd = nextStart + length;
+          if (dur && nextEnd > dur) {
+            nextEnd = dur;
+            nextStart = Math.max(0, nextEnd - length);
+          }
+          return { start: nextStart, end: Math.max(nextEnd, nextStart + 0.2) };
+        }
+        if (mode === "start") {
+          let nextStart = snapTime(Math.max(0, start));
+          if (nextStart > originEnd - 0.2)
+            nextStart = Math.max(0, snapTime(originEnd - 0.2));
+          return { start: nextStart, end: originEnd };
+        }
+        let nextEnd = snapTime(end);
+        if (dur) nextEnd = Math.min(dur, nextEnd);
+        if (nextEnd < originStart + 0.2) nextEnd = snapTime(originStart + 0.2);
+        return { start: originStart, end: nextEnd };
+      }
+
+      function paintClip(index, cue) {
+        const clip = dom.timelineTrack.querySelector(
+          '.clip[data-index="' + index + '"]',
+        );
+        if (!clip || !state.timelinePx) return;
+        clip.style.left = timelineX(cue.start) + "px";
+        clip.style.width =
+          Math.max(10, (cue.end - cue.start) * state.timelinePx) + "px";
+        clip.dataset.start = String(cue.start);
+        clip.dataset.end = String(cue.end);
+        clip.setAttribute(
+          "aria-label",
+          cue.text +
+            ", " +
+            formatStamp(cue.start) +
+            " to " +
+            formatStamp(cue.end),
+        );
+      }
+
+      function onClipPointerDown(event) {
+        if (state.rendering || state.reading || !state.ready) return;
+        const clip = event.currentTarget;
+        const edge = event.target.closest
+          ? event.target.closest(".clip-edge")
+          : null;
+        const index = Number(clip.dataset.index);
+        const cues = buildCues();
+        if (!cues[index]) return;
+        event.preventDefault();
+        event.stopPropagation();
+        clip.classList.add("is-hot");
+        dom.video.pause();
+        showPlay(true);
+        state.timelineDrag = {
+          index: index,
+          cues: cues,
+          mode: edge ? edge.dataset.edge : "move",
+          originX: event.clientX,
+          originScroll: dom.timelineScroll.scrollLeft,
+          originStart: cues[index].start,
+          originEnd: cues[index].end,
+          clientX: event.clientX,
+          moved: false,
+        };
+        try {
+          clip.setPointerCapture(event.pointerId);
+        } catch (err) {
+          /* the drag still follows the pointer */
+        }
+        clip.addEventListener("pointermove", onClipPointerMove);
+        clip.addEventListener("pointerup", onClipPointerUp);
+        clip.addEventListener("pointercancel", onClipPointerUp);
+        const loop = () => {
+          if (!state.timelineDrag || state.timelineDrag.scrub) return;
+          const scroller = dom.timelineScroll;
+          const rect = scroller.getBoundingClientRect();
+          const x = state.timelineDrag.clientX;
+          if (x < rect.left + 28) scroller.scrollLeft -= 12;
+          else if (x > rect.right - 28) scroller.scrollLeft += 12;
+          applyClipDrag();
+          state.timelineDrag.frame = requestAnimationFrame(loop);
+        };
+        state.timelineDrag.frame = requestAnimationFrame(loop);
+      }
+
+      function applyClipDrag() {
+        const drag = state.timelineDrag;
+        if (!drag || drag.scrub || !state.timelinePx) return;
+        const dx =
+          drag.clientX -
+          drag.originX +
+          (dom.timelineScroll.scrollLeft - drag.originScroll);
+        if (!drag.moved && Math.abs(dx) < 3) return;
+        drag.moved = true;
+        const delta = dx / state.timelinePx;
+        const range = cueRange(
+          drag.mode,
+          drag.originStart,
+          drag.originEnd,
+          drag.mode === "end" ? drag.originStart : drag.originStart + delta,
+          drag.mode === "start" ? drag.originEnd : drag.originEnd + delta,
+        );
+        const cue = drag.cues[drag.index];
+        if (cue.start === range.start && cue.end === range.end && drag.painted)
+          return;
+        cue.start = range.start;
+        cue.end = range.end;
+        drag.painted = true;
+        dom.captions.value = drag.cues.map(formatCueLine).join("\n");
+        saveCaptions();
+        state.cues = drag.cues
+          .slice()
+          .sort((a, b) => a.start - b.start || a.end - b.end);
+        paintClip(drag.index, cue);
+        seekPreview(drag.mode === "end" ? cue.end : cue.start);
+      }
+
+      function onClipPointerMove(event) {
+        if (!state.timelineDrag || state.timelineDrag.scrub) return;
+        state.timelineDrag.clientX = event.clientX;
+        applyClipDrag();
+      }
+
+      function onClipPointerUp(event) {
+        const clip = event.currentTarget;
+        clip.removeEventListener("pointermove", onClipPointerMove);
+        clip.removeEventListener("pointerup", onClipPointerUp);
+        clip.removeEventListener("pointercancel", onClipPointerUp);
+        const drag = state.timelineDrag;
+        state.timelineDrag = null;
+        if (drag && drag.frame) cancelAnimationFrame(drag.frame);
+        if (drag && drag.moved) writeCueList(drag.cues);
+        else if (drag) seekPreview(drag.originStart);
+        renderTimeline();
+      }
+
+      function onClipKey(event) {
+        if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+        if (state.rendering || state.reading) return;
+        event.preventDefault();
+        const index = Number(event.currentTarget.dataset.index);
+        const cues = buildCues();
+        if (!cues[index]) return;
+        const delta = event.key === "ArrowLeft" ? -0.1 : 0.1;
+        const range = cueRange(
+          "move",
+          cues[index].start,
+          cues[index].end,
+          cues[index].start + delta,
+          cues[index].end + delta,
+        );
+        const text = cues[index].text;
+        cues[index].start = range.start;
+        cues[index].end = range.end;
+        writeCueList(cues);
+        seekPreview(range.start);
+        renderTimeline();
+        const next = Array.from(
+          dom.timelineTrack.querySelectorAll(".clip"),
+        ).find(
+          (item) =>
+            item.querySelector(".clip-text").textContent === text &&
+            Math.abs(Number(item.dataset.start) - range.start) < 0.05,
+        );
+        if (next) next.focus();
+      }
+
+      function timeFromTimeline(clientX) {
+        const rect = dom.timelineInner.getBoundingClientRect();
+        const px = state.timelinePx || 1;
+        return Math.max(
+          0,
+          Math.min(
+            timelineDuration(),
+            (clientX - rect.left - TIMELINE_PAD) / px,
+          ),
+        );
+      }
+
+      function onTimelineScrubDown(event) {
+        if (state.rendering || state.reading || !state.ready) return;
+        if (event.target.closest && event.target.closest(".clip")) return;
+        const originX = event.clientX;
+        const originY = event.clientY;
+        const surface = event.currentTarget;
+        const up = (ev) => {
+          surface.removeEventListener("pointerup", up);
+          surface.removeEventListener("pointercancel", up);
+          if (Math.hypot(ev.clientX - originX, ev.clientY - originY) > 6)
+            return;
+          dom.video.pause();
+          showPlay(true);
+          seekPreview(timeFromTimeline(originX));
+        };
+        surface.addEventListener("pointerup", up);
+        surface.addEventListener("pointercancel", up);
       }
 
       function showPlay(paused) {
@@ -1810,6 +2309,7 @@
         dom.textY.disabled = busy;
         dom.fontSize.disabled = busy;
         dom.playBtn.disabled = busy;
+        dom.timeline.classList.toggle("is-locked", busy);
         dom.stopBtn.disabled = false;
         dom.styles.querySelectorAll("button").forEach((button) => {
           button.disabled = busy;
@@ -3229,6 +3729,7 @@
         updateTimeUi();
         showPlay(true);
         startPreview();
+        renderTimeline();
         updateEta();
         setStatus("");
       }
@@ -3341,6 +3842,7 @@
         dom.textY.disabled = locked;
         dom.fontSize.disabled = locked;
         dom.playBtn.disabled = locked;
+        dom.timeline.classList.toggle("is-locked", locked);
         dom.styles.querySelectorAll("button").forEach((button) => {
           button.disabled = locked;
         });
@@ -3561,14 +4063,172 @@
         raw.forEach((cue) => {
           splitSpeechCue(cue).forEach((part) => split.push(part));
         });
-        split.sort((a, b) => a.start - b.start);
-        for (let i = 0; i < split.length; i++) {
+        return clampCueEnds(split, duration);
+      }
+
+      function clampCueEnds(cues, duration) {
+        const limit = duration > 0 ? duration : 0;
+        const sorted = cues.slice().sort((a, b) => a.start - b.start);
+        for (let i = 0; i < sorted.length; i++) {
+          if (limit) sorted[i].end = Math.min(limit, sorted[i].end);
           const nextStart =
-            i + 1 < split.length ? split[i + 1].start : limit || split[i].end;
-          if (split[i].end > nextStart)
-            split[i].end = Math.max(split[i].start + 0.2, nextStart);
+            i + 1 < sorted.length
+              ? sorted[i + 1].start
+              : limit || sorted[i].end;
+          if (sorted[i].end > nextStart)
+            sorted[i].end = Math.max(sorted[i].start + 0.2, nextStart);
         }
-        return split.filter((cue) => cue.end > cue.start);
+        return sorted.filter((cue) => cue.end > cue.start);
+      }
+
+      function cuesFromWords(words, duration, envelope) {
+        const items = [];
+        for (let i = 0; i < words.length; i++) {
+          const text = cleanSpeechText(words[i].word || words[i].text);
+          if (!text || !/\p{L}/u.test(text)) continue;
+          const start = Math.max(0, Number(words[i].start) || 0);
+          let end = Number(words[i].end);
+          if (!Number.isFinite(end) || end <= start) end = start + 0.2;
+          items.push({ text: text, start: start, end: end });
+        }
+        if (
+          !items.length ||
+          isGhostCaption(items.map((item) => item.text).join(" "))
+        )
+          return [];
+        const groups = [];
+        let index = 0;
+        while (index < items.length) {
+          let take = Math.min(3, items.length - index);
+          if (items.length - index - take === 1) take = 2;
+          const slice = items.slice(index, index + take);
+          index += take;
+          const text = slice.map((item) => item.text).join(" ");
+          if (isGhostCaption(text)) continue;
+          const start = slice[0].start;
+          const end = slice[slice.length - 1].end;
+          if (envelope && envelopeLevel(envelope, start, end) < 0.004) continue;
+          groups.push({
+            start: start,
+            end: Math.max(end, start + 0.2),
+            text: text,
+          });
+        }
+        return clampCueEnds(groups, duration);
+      }
+
+      function speechEndpoint() {
+        const value = String(SPEECH_ENDPOINT || "").trim();
+        if (!value) return "";
+        if (
+          !/^https:\/\//i.test(value) &&
+          !/^http:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/i.test(value)
+        ) {
+          throw new Error(
+            "The speech service address must start with https://",
+          );
+        }
+        return value.replace(/\/$/, "");
+      }
+
+      function wavBytes(samples) {
+        const buffer = new ArrayBuffer(44 + samples.length * 2);
+        const view = new DataView(buffer);
+        const write = (offset, text) => {
+          for (let i = 0; i < text.length; i++)
+            view.setUint8(offset + i, text.charCodeAt(i));
+        };
+        write(0, "RIFF");
+        view.setUint32(4, 36 + samples.length * 2, true);
+        write(8, "WAVE");
+        write(12, "fmt ");
+        view.setUint32(16, 16, true);
+        view.setUint16(20, 1, true);
+        view.setUint16(22, 1, true);
+        view.setUint32(24, 16000, true);
+        view.setUint32(28, 32000, true);
+        view.setUint16(32, 2, true);
+        view.setUint16(34, 16, true);
+        write(36, "data");
+        view.setUint32(40, samples.length * 2, true);
+        let offset = 44;
+        for (let i = 0; i < samples.length; i++) {
+          const sample = Math.max(-1, Math.min(1, samples[i] || 0));
+          view.setInt16(
+            offset,
+            sample < 0 ? sample * 0x8000 : sample * 0x7fff,
+            true,
+          );
+          offset += 2;
+        }
+        return new Uint8Array(buffer);
+      }
+
+      function bytesToBase64(bytes) {
+        let binary = "";
+        for (let i = 0; i < bytes.length; i += 8192) {
+          binary += String.fromCharCode.apply(
+            null,
+            bytes.subarray(i, i + 8192),
+          );
+        }
+        return btoa(binary);
+      }
+
+      function transcribeHosted(samples, endpoint) {
+        const controller = new AbortController();
+        state.speechAbort = controller;
+        return new Promise((resolve, reject) => {
+          state.rejectRead = reject;
+          const finish = (fn, value) => {
+            if (state.speechAbort === controller) state.speechAbort = null;
+            if (state.rejectRead === reject) state.rejectRead = null;
+            fn(value);
+          };
+          (async () => {
+            showReadProgress("Sending the audio…", 0.08);
+            await new Promise((done) => setTimeout(done, 0));
+            const audio = bytesToBase64(wavBytes(samples));
+            if (state.cancelRead) throw new Error("cancelled");
+            showReadProgress("Reading the Romanian speech…", 0.2);
+            const response = await fetch(endpoint, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ audio: audio }),
+              signal: controller.signal,
+            });
+            const data = await response.json().catch(() => ({}));
+            if (!response.ok) {
+              throw new Error(
+                (data && data.error) ||
+                  "The speech service could not read this video.",
+              );
+            }
+            return data;
+          })().then(
+            (data) => {
+              if (state.cancelRead) finish(reject, new Error("cancelled"));
+              else finish(resolve, data);
+            },
+            (err) => {
+              if (state.cancelRead || (err && err.name === "AbortError"))
+                finish(reject, new Error("cancelled"));
+              else if (err && err.message === "cancelled") finish(reject, err);
+              else if (
+                err instanceof TypeError &&
+                /fetch|network|load/i.test(String(err.message || ""))
+              )
+                finish(reject, new Error("Couldn't reach the speech service."));
+              else
+                finish(
+                  reject,
+                  err instanceof Error
+                    ? err
+                    : new Error("Couldn't read the speech."),
+                );
+            },
+          );
+        });
       }
 
       function ensureSpeechWorker() {
@@ -3672,20 +4332,32 @@
           pulse = setInterval(() => {
             if (!state.reading || state.cancelRead) return;
             const label = dom.progressLabel.textContent || "";
-            if (label.indexOf("Writing") !== 0) return;
+            const writing = label.indexOf("Writing") === 0;
+            const remote = label.indexOf("Reading the Romanian") === 0;
+            if (!writing && !remote) return;
             if (!writeStarted) writeStarted = performance.now();
             const gone = (performance.now() - writeStarted) / 1000;
             showReadProgress(
-              "Writing the Romanian captions…",
+              writing
+                ? "Writing the Romanian captions…"
+                : "Reading the Romanian speech…",
               Math.min(0.92, 0.2 + gone / Math.max(6, seconds * 1.5)),
             );
           }, 700);
-          const result = await transcribeAudio(samples, speechModelId());
-          let cues = cuesFromSpeech(
-            (result && result.chunks) || [],
-            state.duration || seconds,
-            envelope,
-          );
+          const endpoint = speechEndpoint();
+          const result = endpoint
+            ? await transcribeHosted(samples, endpoint)
+            : await transcribeAudio(samples, speechModelId());
+          let cues =
+            result && result.words && result.words.length
+              ? cuesFromWords(result.words, state.duration || seconds, envelope)
+              : [];
+          if (!cues.length)
+            cues = cuesFromSpeech(
+              (result && result.chunks) || [],
+              state.duration || seconds,
+              envelope,
+            );
           const fallback = cleanSpeechText(result && result.text);
           if (!cues.length && fallback && !isGhostCaption(fallback)) {
             cues = [
@@ -3703,6 +4375,7 @@
           dom.captions.value = cues.map(formatCueLine).join("\n");
           saveCaptions();
           state.cues = buildCues();
+          renderTimeline();
           const at = state.cues.length ? state.cues[0].start : 0;
           try {
             dom.video.currentTime = at;
@@ -3807,11 +4480,15 @@
           if (!state.rendering) dom.file.click();
         });
         window.addEventListener("resize", () => {
-          if (state.ready && !state.rendering) updateEta();
+          if (state.ready && !state.rendering) {
+            updateEta();
+            renderTimeline();
+          }
         });
         dom.captions.addEventListener("input", () => {
           saveCaptions();
           state.cues = buildCues();
+          renderTimeline();
           if (state.cues.length && dom.status.classList.contains("error"))
             setStatus("");
           if (state.ready && !state.rendering)
@@ -3819,6 +4496,7 @@
         });
         dom.captions.addEventListener("blur", () => {
           stampCaptions();
+          renderTimeline();
           if (state.ready && !state.rendering)
             renderFrame(dom.video.currentTime || 0, selectedPreset(), false);
         });
@@ -3946,7 +4624,8 @@
           renderFrame(dom.video.currentTime || 0, selectedPreset(), false);
           updateTimeUi();
         });
-        dom.goBtn.addEventListener("click", createAll);
+        dom.timelineRuler.addEventListener("pointerdown", onTimelineScrubDown);
+        dom.timelineTrack.addEventListener("pointerdown", onTimelineScrubDown);
         dom.readBtn.addEventListener("click", readCaptions);
         dom.copyPromptBtn.addEventListener("click", copyCorrectionPrompt);
         dom.stopBtn.addEventListener("click", () => {
@@ -3954,6 +4633,10 @@
             state.cancelRead = true;
             dom.progressLabel.textContent = "Stopping…";
             dom.stopBtn.disabled = true;
+            if (state.speechAbort) {
+              state.speechAbort.abort();
+              state.speechAbort = null;
+            }
             if (state.speechWorker) {
               state.speechWorker.terminate();
               state.speechWorker = null;
