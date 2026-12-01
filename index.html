@@ -2980,15 +2980,33 @@
         "if (env.backends && env.backends.onnx && env.backends.onnx.wasm) env.backends.onnx.wasm.numThreads = 1;",
         "let transcriber = null;",
         "let loadedModel = '';",
+        "let modelCached = false;",
         "function report(info) { self.postMessage({ type: 'progress', info: info || {} }); }",
+        "async function modelIsCached(model) {",
+        "  if (typeof caches === 'undefined') return false;",
+        "  try {",
+        "    const cache = await caches.open('transformers-cache');",
+        "    const files = ['config.json', 'onnx/encoder_model_quantized.onnx', 'onnx/decoder_model_merged_quantized.onnx'];",
+        "    for (let i = 0; i < files.length; i++) {",
+        "      const url = 'https://huggingface.co/' + model + '/resolve/main/' + files[i];",
+        "      if (!(await cache.match(url))) return false;",
+        "    }",
+        "    return true;",
+        "  } catch (err) {",
+        "    return false;",
+        "  }",
+        "}",
         "async function loadTranscriber(model) {",
         "  if (transcriber && loadedModel === model) return transcriber;",
         "  transcriber = null;",
         "  loadedModel = '';",
+        "  modelCached = await modelIsCached(model);",
         "  const created = await pipeline('automatic-speech-recognition', model, {",
         "    dtype: 'q8',",
         "    device: 'wasm',",
-        "    progress_callback: report,",
+        "    progress_callback: (info) => {",
+        "      report({ status: info && info.status, progress: info && info.progress, cached: modelCached });",
+        "    },",
         "  });",
         "  transcriber = created;",
         "  loadedModel = model;",
@@ -3324,9 +3342,12 @@
             const data = event.data || {};
             if (data.type === "progress") {
               const info = data.info || {};
+              const saved = !!info.cached;
               if (info.status === "progress") {
                 showReadProgress(
-                  "Downloading the speech model… " +
+                  (saved
+                    ? "Loading the saved speech model… "
+                    : "Downloading the speech model… ") +
                     Math.round(info.progress || 0) +
                     "%",
                   (info.progress || 0) / 100,
@@ -3338,8 +3359,10 @@
                 info.status === "download"
               ) {
                 showReadProgress(
-                  "Downloading the speech model. This happens once.",
-                  0.03,
+                  saved
+                    ? "Loading the saved speech model…"
+                    : "Downloading the speech model. This happens once.",
+                  saved ? 0.08 : 0.03,
                 );
               }
               return;
