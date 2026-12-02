@@ -776,7 +776,6 @@
     <main class="wrap">
       <header class="top">
         <h1>SubForge</h1>
-        <!-- <p class="lede">One video becomes 20. Ten caption styles, each also flipped.</p> -->
       </header>
 
       <section id="picker">
@@ -938,7 +937,7 @@
         </div>
 
         <button type="button" id="goBtn" class="primary">
-          Create 20 videos
+          Create 10 videos
         </button>
         <p id="eta" class="hint" hidden></p>
         <p id="status" class="status" role="status"></p>
@@ -951,14 +950,7 @@
             Download all
           </button>
         </div>
-        <div id="normalBlock" hidden>
-          <h3 id="normalTitle">Normal</h3>
-          <div id="normalGrid" class="grid"></div>
-        </div>
-        <div id="mirrorBlock" hidden>
-          <h3 id="mirrorTitle">Flipped</h3>
-          <div id="mirrorGrid" class="grid"></div>
-        </div>
+        <div id="resultGrid" class="grid"></div>
       </section>
     </main>
 
@@ -1174,12 +1166,7 @@
         status: document.getElementById("status"),
         results: document.getElementById("results"),
         zipBtn: document.getElementById("zipBtn"),
-        normalBlock: document.getElementById("normalBlock"),
-        mirrorBlock: document.getElementById("mirrorBlock"),
-        normalTitle: document.getElementById("normalTitle"),
-        mirrorTitle: document.getElementById("mirrorTitle"),
-        normalGrid: document.getElementById("normalGrid"),
-        mirrorGrid: document.getElementById("mirrorGrid"),
+        resultGrid: document.getElementById("resultGrid"),
         video: document.getElementById("video"),
         viewer: document.getElementById("viewer"),
         viewerClose: document.getElementById("viewerClose"),
@@ -1694,7 +1681,7 @@
         return groups[groups.length - 1];
       }
 
-      function renderFrame(time, preset, flipped) {
+      function renderFrame(time, preset) {
         const w = dom.canvas.width;
         const h = dom.canvas.height;
         ctx.fillStyle = "#000";
@@ -1703,10 +1690,7 @@
           dom.video.videoWidth !== w || dom.video.videoHeight !== h;
         ctx.imageSmoothingEnabled = scaling;
         ctx.imageSmoothingQuality = scaling ? "high" : "low";
-        if (dom.video.readyState >= 2) {
-          if (flipped) ctx.drawImage(dom.video, w, 0, -w, h);
-          else ctx.drawImage(dom.video, 0, 0, w, h);
-        }
+        if (dom.video.readyState >= 2) ctx.drawImage(dom.video, 0, 0, w, h);
 
         const cue = state.cues.find(
           (item) => time >= item.start && time < item.end,
@@ -1917,7 +1901,7 @@
           } catch (err) {
             /* the preview stays put */
           }
-          renderFrame(next, selectedPreset(), false);
+          renderFrame(next, selectedPreset());
         }
         updateTimeUi();
       }
@@ -2224,7 +2208,7 @@
             state.scrubbing
           )
             return;
-          renderFrame(dom.video.currentTime || 0, selectedPreset(), false);
+          renderFrame(dom.video.currentTime || 0, selectedPreset());
           updateTimeUi();
           if (dom.video.paused) showPlay(true);
         };
@@ -2303,7 +2287,7 @@
         document.body.classList.toggle("is-rendering", busy);
         dom.goBtn.disabled = busy;
         dom.readBtn.disabled = busy || !state.ready;
-        dom.goBtn.textContent = busy ? "Creating videos…" : "Create 20 videos";
+        dom.goBtn.textContent = busy ? "Creating videos…" : "Create 10 videos";
         dom.changeBtn.disabled = busy;
         dom.captions.disabled = busy;
         dom.scrub.disabled = busy;
@@ -2340,7 +2324,7 @@
       }
 
       function batchPlan() {
-        const clips = PRESETS.length * 2;
+        const clips = PRESETS.length;
         const fast = canFastEncode();
         const rate = fast ? fastPlaybackRate() : 1;
         return { clips, fast, rate, capture: fast && !!state.hasAudio };
@@ -2348,9 +2332,7 @@
 
       function clipPace(index, plan) {
         if (index === 0 && plan.capture) return 1;
-        const rate =
-          index >= PRESETS.length ? Math.min(2, plan.rate) : plan.rate;
-        return 1 / rate;
+        return 1 / plan.rate;
       }
 
       function batchSeconds(plan) {
@@ -2390,7 +2372,7 @@
 
       function secondsLeft(index, mediaTime) {
         const dur = Math.max(state.duration || 0, 0.1);
-        const clips = PRESETS.length * 2;
+        const clips = PRESETS.length;
         const frac = Math.max(0, Math.min((mediaTime || 0) / dur, 0.98));
         if (!state.renderFast) return Math.max(0, (clips - index - frac) * dur);
         const plan = {
@@ -2418,15 +2400,13 @@
       }
 
       function clipLabel(index, task, mediaTime) {
-        const total = PRESETS.length * 2;
         return (
           index +
           1 +
           " of " +
-          total +
+          PRESETS.length +
           " · " +
           task.preset.name +
-          (task.flipped ? ", flipped" : "") +
           " · about " +
           formatSpan(secondsLeft(index, mediaTime)) +
           " left"
@@ -2698,13 +2678,7 @@
         return new Blob([target.buffer], { type: "video/mp4" });
       }
 
-      async function recordFast(
-        preset,
-        flipped,
-        onProgress,
-        audioPack,
-        captureAudio,
-      ) {
+      async function recordFast(preset, onProgress, audioPack, captureAudio) {
         const video = dom.video;
         const w = dom.canvas.width;
         const h = dom.canvas.height;
@@ -2734,11 +2708,7 @@
         let waitingForEncoder = false;
         video.pause();
         video.loop = false;
-        video.playbackRate = captureAudio
-          ? 1
-          : flipped
-            ? Math.min(2, fastPlaybackRate())
-            : fastPlaybackRate();
+        video.playbackRate = fastPlaybackRate();
         video.muted = !captureAudio;
         if (captureAudio) {
           try {
@@ -2815,8 +2785,8 @@
               if (lastMedia >= 0 && t > lastMedia) {
                 gapSum += t - lastMedia;
                 gapCount += 1;
-                const gapNeed = flipped ? 4 : 6;
-                const gapLimit = flipped ? 0.045 : 0.07;
+                const gapNeed = 6;
+                const gapLimit = 0.07;
                 if (
                   gapCount === gapNeed &&
                   video.playbackRate > 1 &&
@@ -2826,33 +2796,14 @@
                 }
               }
               if (t > lastMedia + 0.0005) {
-                const previous = lastMedia;
                 try {
                   releaseHeld();
-                  if (flipped && previous >= 0) {
-                    let stamp = previous + 1 / 30;
-                    let fills = 0;
-                    while (
-                      stamp < t - 1 / 90 &&
-                      fills < 4 &&
-                      encoder.encodeQueueSize <= 4
-                    ) {
-                      const filler = new VideoFrame(dom.canvas, {
-                        timestamp: Math.max(0, Math.round(stamp * 1e6)),
-                        duration: 33333,
-                      });
-                      encoder.encode(filler, { keyFrame: false });
-                      filler.close();
-                      stamp += 1 / 30;
-                      fills += 1;
-                    }
-                  }
                 } catch (err) {
                   return fail(err);
                 }
                 lastMedia = t;
                 lastMove = performance.now();
-                renderFrame(t, preset, flipped);
+                renderFrame(t, preset);
                 try {
                   const key = frames === 0 || t - lastKey >= 1;
                   if (key) lastKey = t;
@@ -2969,7 +2920,7 @@
         }
       }
 
-      function recordVariation(preset, flipped, onProgress) {
+      function recordVariation(preset, onProgress) {
         return new Promise((resolve, reject) => {
           const video = dom.video;
           let recorder = null;
@@ -3141,7 +3092,7 @@
           }
 
           function paintFrame(time) {
-            renderFrame(time, preset, flipped);
+            renderFrame(time, preset);
             try {
               if (canvasTrack && canvasTrack.requestFrame) canvasTrack.requestFrame();
             } catch (err) {
@@ -3259,16 +3210,7 @@
       }
 
       function fileNameFor(task) {
-        const theme = fileStem(task.preset.name);
-        const flipped = task.flipped ? " flipped" : "";
-        return state.sourceName + " - " + theme + flipped + ".mp4";
-      }
-
-      function updateGroupTitles() {
-        const normal = state.outputs.filter((item) => !item.flipped).length;
-        const flipped = state.outputs.filter((item) => item.flipped).length;
-        dom.normalTitle.textContent = "Normal (" + normal + ")";
-        dom.mirrorTitle.textContent = "Flipped (" + flipped + ")";
+        return state.sourceName + " - " + fileStem(task.preset.name) + ".mp4";
       }
 
       function cardFor(item) {
@@ -3280,7 +3222,7 @@
         thumb.className = "thumb";
         thumb.setAttribute(
           "aria-label",
-          "Play " + item.preset.name + (item.flipped ? ", flipped" : ""),
+          "Play " + item.preset.name,
         );
         const img = document.createElement("img");
         img.alt = "";
@@ -3331,19 +3273,14 @@
         const item = {
           n: task.n,
           preset: task.preset,
-          flipped: task.flipped,
           blob,
           poster: capturePoster(),
           url: URL.createObjectURL(blob),
           filename: fileNameFor(task),
         };
         state.outputs.push(item);
-        const grid = item.flipped ? dom.mirrorGrid : dom.normalGrid;
-        const block = item.flipped ? dom.mirrorBlock : dom.normalBlock;
-        block.hidden = false;
-        grid.appendChild(cardFor(item));
+        dom.resultGrid.appendChild(cardFor(item));
         dom.results.hidden = false;
-        updateGroupTitles();
       }
 
       function closeViewer() {
@@ -3358,8 +3295,7 @@
         dom.video.pause();
         showPlay(true);
         state.viewerItem = item;
-        dom.viewerTitle.textContent =
-          item.preset.name + (item.flipped ? " · flipped" : "");
+        dom.viewerTitle.textContent = item.preset.name;
         dom.viewerVideo.src = item.url;
         dom.viewer.hidden = false;
         dom.viewerVideo.play().catch(() => {});
@@ -3370,10 +3306,7 @@
         state.outputs.forEach((item) => URL.revokeObjectURL(item.url));
         state.outputs = [];
         state.zipBlob = null;
-        dom.normalGrid.replaceChildren();
-        dom.mirrorGrid.replaceChildren();
-        dom.normalBlock.hidden = true;
-        dom.mirrorBlock.hidden = true;
+        dom.resultGrid.replaceChildren();
         dom.results.hidden = true;
         dom.zipBtn.textContent = "Download all";
         dom.zipBtn.disabled = true;
@@ -3489,13 +3422,10 @@
         setStatus("");
         holdScreenOn();
 
-        const tasks = [];
-        PRESETS.forEach((preset, index) =>
-          tasks.push({ n: index + 1, preset, flipped: false }),
-        );
-        PRESETS.forEach((preset, index) =>
-          tasks.push({ n: index + 11, preset, flipped: true }),
-        );
+        const tasks = PRESETS.map((preset, index) => ({
+          n: index + 1,
+          preset,
+        }));
 
         let done = 0;
         let fast = canFastEncode();
@@ -3531,7 +3461,6 @@
               try {
                 const result = await recordFast(
                   task.preset,
-                  task.flipped,
                   report(i),
                   audioPack,
                   captureAudio,
@@ -3559,11 +3488,7 @@
             }
             if (!blob)
               try {
-                blob = await recordVariation(
-                  task.preset,
-                  task.flipped,
-                  report(i),
-                );
+                blob = await recordVariation(task.preset, report(i));
               } catch (err) {
                 if (state.cancel || (err && err.message === "cancelled"))
                   throw err;
@@ -3573,11 +3498,7 @@
                   "Audio couldn't be captured. The videos will be silent.",
                   "error",
                 );
-                blob = await recordVariation(
-                  task.preset,
-                  task.flipped,
-                  report(i),
-                );
+                blob = await recordVariation(task.preset, report(i));
               }
             pushOutput(task, blob);
             done += 1;
@@ -3656,7 +3577,7 @@
           }
           video.muted = false;
           showPlay(true);
-          renderFrame(video.currentTime || 0, selectedPreset(), false);
+          renderFrame(video.currentTime || 0, selectedPreset());
           updateTimeUi();
         }
       }
@@ -3728,8 +3649,7 @@
         dom.canvas.width = size.w;
         dom.canvas.height = size.h;
         const ratio = size.w + " / " + size.h;
-        dom.normalGrid.style.setProperty("--ratio", ratio);
-        dom.mirrorGrid.style.setProperty("--ratio", ratio);
+        dom.resultGrid.style.setProperty("--ratio", ratio);
 
         state.cues = buildCues();
         state.sourceName = fileStem(name);
@@ -3769,7 +3689,7 @@
         video.muted = false;
         state.hasAudio = sourceHasAudio();
         state.cues = buildCues();
-        renderFrame(video.currentTime || 0, selectedPreset(), false);
+        renderFrame(video.currentTime || 0, selectedPreset());
         updateTimeUi();
         showPlay(true);
         startPreview();
@@ -4280,7 +4200,7 @@
           } catch (err) {
             /* the preview stays where it is */
           }
-          renderFrame(at, selectedPreset(), false);
+          renderFrame(at, selectedPreset());
           updateTimeUi();
           setStatus(
             "Captions added. Check the lines, then create the videos.",
@@ -4344,7 +4264,7 @@
             });
             state.cues = buildCues();
             if (state.ready)
-              renderFrame(dom.video.currentTime || 0, preset, false);
+              renderFrame(dom.video.currentTime || 0, preset);
           });
           dom.styles.appendChild(button);
         });
@@ -4392,13 +4312,13 @@
           if (state.cues.length && dom.status.classList.contains("error"))
             setStatus("");
           if (state.ready && !state.rendering)
-            renderFrame(dom.video.currentTime || 0, selectedPreset(), false);
+            renderFrame(dom.video.currentTime || 0, selectedPreset());
         });
         dom.captions.addEventListener("blur", () => {
           stampCaptions();
           renderTimeline();
           if (state.ready && !state.rendering)
-            renderFrame(dom.video.currentTime || 0, selectedPreset(), false);
+            renderFrame(dom.video.currentTime || 0, selectedPreset());
         });
         const onTextY = () => {
           const value = Math.min(
@@ -4417,7 +4337,7 @@
           }
           state.cues = buildCues();
           if (state.ready && !state.rendering)
-            renderFrame(dom.video.currentTime || 0, selectedPreset(), false);
+            renderFrame(dom.video.currentTime || 0, selectedPreset());
         };
         dom.textY.addEventListener("input", onTextY);
         dom.textY.addEventListener("change", onTextY);
@@ -4441,7 +4361,7 @@
           }
           captionCache = null;
           if (state.ready && !state.rendering)
-            renderFrame(dom.video.currentTime || 0, selectedPreset(), false);
+            renderFrame(dom.video.currentTime || 0, selectedPreset());
         };
         dom.fontSize.addEventListener("input", onFontSize);
         dom.fontSize.addEventListener("change", onFontSize);
@@ -4521,7 +4441,7 @@
         dom.scrub.addEventListener("change", endScrub);
         dom.video.addEventListener("seeked", () => {
           if (state.rendering || !state.ready) return;
-          renderFrame(dom.video.currentTime || 0, selectedPreset(), false);
+          renderFrame(dom.video.currentTime || 0, selectedPreset());
           updateTimeUi();
         });
         dom.timelineRuler.addEventListener("pointerdown", onTimelineScrubDown);
